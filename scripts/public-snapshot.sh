@@ -21,15 +21,19 @@ log() { printf '\033[1;36m[public]\033[0m %s\n' "$*"; }
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
-for f in CMakeLists.txt VERSION LICENSE NOTICE.md \
+for f in CMakeLists.txt CHANGELOG.md VERSION LICENSE NOTICE.md \
          PRIVACY.md SECURITY.md CONTRIBUTING.md CODE_OF_CONDUCT.md \
          .gitignore; do
   [[ -f "$ROOT_DIR/$f" ]] && cp -a "$ROOT_DIR/$f" "$OUT/"
 done
 # Public changelog and contributor guide: release-facing summaries only;
 # the internal versions contain console evidence and development history.
-cp -a "$ROOT_DIR/docs/PUBLIC-CHANGELOG.md" "$OUT/CHANGELOG.md"
-cp -a "$ROOT_DIR/docs/PUBLIC-CONTRIBUTING.md" "$OUT/CONTRIBUTING.md"
+# In the public tree these files are already curated, so the copies are
+# optional.
+[[ -f "$ROOT_DIR/docs/PUBLIC-CHANGELOG.md" ]] &&
+  cp -a "$ROOT_DIR/docs/PUBLIC-CHANGELOG.md" "$OUT/CHANGELOG.md"
+[[ -f "$ROOT_DIR/docs/PUBLIC-CONTRIBUTING.md" ]] &&
+  cp -a "$ROOT_DIR/docs/PUBLIC-CONTRIBUTING.md" "$OUT/CONTRIBUTING.md"
 
 # Standard GitHub templates (no code, no private data).
 if [[ -d "$ROOT_DIR/.github" ]]; then
@@ -55,8 +59,10 @@ done
 
 # Public developer documentation; the internal versions contain console
 # evidence, package history and diagnostic-only instructions.
-cp -a "$ROOT_DIR/docs/PUBLIC-PORT-README.md" "$OUT/port/README.md"
-cp -a "$ROOT_DIR/docs/PUBLIC-GNM-README.md" "$OUT/tools/gnm-engine/README.md"
+[[ -f "$ROOT_DIR/docs/PUBLIC-PORT-README.md" ]] &&
+  cp -a "$ROOT_DIR/docs/PUBLIC-PORT-README.md" "$OUT/port/README.md"
+[[ -f "$ROOT_DIR/docs/PUBLIC-GNM-README.md" ]] &&
+  cp -a "$ROOT_DIR/docs/PUBLIC-GNM-README.md" "$OUT/tools/gnm-engine/README.md"
 
 # PkgTool.Core is a .NET binary that needs the OpenSSL 1.1 compatibility
 # libraries on hosts whose system OpenSSL is newer.  They are a deliberate
@@ -75,8 +81,13 @@ for f in STATUS.md RELEASE-0.1.3.md PUBLISHING-0.1.3.md \
   [[ -f "$ROOT_DIR/docs/$f" ]] && cp -a "$ROOT_DIR/docs/$f" "$OUT/docs/"
 done
 # The public README is curated; the development README links to internal
-# plans and sessions that are intentionally not published.
-cp -a "$ROOT_DIR/docs/PUBLIC-README.md" "$OUT/README.md"
+# plans and sessions that are intentionally not published.  In the public
+# tree the curated README is already at the root.
+if [[ -f "$ROOT_DIR/docs/PUBLIC-README.md" ]]; then
+  cp -a "$ROOT_DIR/docs/PUBLIC-README.md" "$OUT/README.md"
+else
+  cp -a "$ROOT_DIR/README.md" "$OUT/README.md"
+fi
 
 # Never ship the upstream Kodi checkout or a submodule pointer.
 rm -rf "$OUT/src" "$OUT/.gitmodules"
