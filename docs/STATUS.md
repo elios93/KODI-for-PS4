@@ -2,9 +2,8 @@
 
 **Updated:** 2026-11-30
 **Kodi base:** 22.0-RC2 Piers (`d686683a55d50e576dd282f53fb2bf9914931b38`)
-**Release candidate:** package `0.1.3` (`APP_VER` `0.1.3`), validated on
-console 2026-11-30. **Source snapshot:** `v0.1.3-alpha1` (ready to
-publish; code only).
+**Release:** package `0.1.3` (`APP_VER` `0.1.3`), validated on console
+2026-11-30. **Source snapshot:** `v0.1.3-alpha1` (published; code only).
 **Stable fallback:** `0.1.2b`
 
 ## What works
@@ -23,11 +22,11 @@ publish; code only).
 
 ## 0.1.3 focus
 
-Package `0.1.3` is the release candidate for the CPython 2-byte
+Package `0.1.3` is the validated release for the CPython 2-byte
 `wchar_t` ABI fix and the bytecode-cache workaround; the code-only
 GitHub snapshot is `v0.1.3-alpha1`. Previous development builds
 (`0.1.2af`–`0.1.2ah`) are diagnostic and must not be used as releases.
-The final package SHA-256 and validation result are recorded in
+The package SHA-256 and validation result are recorded in
 `CHANGELOG.md`.
 
 ## Runtime note

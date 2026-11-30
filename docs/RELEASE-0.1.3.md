@@ -1,7 +1,7 @@
 # Kodi PS4 0.1.3 — release notes
 
 **Status:** validated on console 2026-11-30 (15:30–15:34). The
-code-only snapshot is ready to publish.
+code-only snapshot is published as `v0.1.3-alpha1`.
 **Kodi base:** 22.0-RC2 Piers (`d686683a55d50e576dd282f53fb2bf9914931b38`).
 **Package:** `kodi-ps4-0.1.3.pkg` (numeric release version; `APP_VER`
 `0.1.3`).
@@ -35,8 +35,8 @@ source and no binary is uploaded there).
 - Release packages build the release series only. The opt-in memory
   canary and allocation trace are compiled in but stay disabled unless
   their file/environment switch is set; no diagnostic output is produced
-  by default. The full diagnostic series stays in `port/diag/` and is
-  not part of the public snapshot.
+  by default. The full diagnostic series is development-only and is not
+  part of the public snapshot.
 
 ## Source layout
 
@@ -127,7 +127,7 @@ Build the numeric package:
 
 ```bash
 PORT_DIR="$PWD/port" VERSION=0.1.3 SFO_VERSION=0.1.3 \
-  SLIM_PKG=1 ./scripts/package-port.sh 0.1.3
+  SLIM_PKG=0 ./scripts/package-port.sh 0.1.3
 ```
 
 The source-only snapshot is prepared and tagged separately as

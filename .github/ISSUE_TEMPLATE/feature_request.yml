@@ -8,7 +8,7 @@ body:
       value: |
         This project keeps Kodi as close to upstream as possible. Features
         that change Kodi's logic, UI or behavior need a documented exception
-        in `docs/sessions/<date>.md` and a maintainer decision.
+        in the issue or pull request, with a maintainer decision.
 
   - type: textarea
     id: problem

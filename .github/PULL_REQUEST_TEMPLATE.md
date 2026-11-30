@@ -6,7 +6,7 @@
 
 ## Related issue / session note
 
-<!-- Link the issue or docs/sessions/<date>.md. -->
+<!-- Link the issue or a maintainer-approved design note. -->
 
 ## Type of change
 
@@ -19,7 +19,7 @@
 
 ## Port workflow
 
-- [ ] I ran `./scripts/check-upstream.sh` and reviewed `build/upstream-check.txt`.
+- [ ] I ran `./scripts/check-upstream.sh` and reviewed its report locally.
 - [ ] My changes are captured in `port/` (`capture`), not only in `src/kodi`.
 - [ ] `./scripts/kodi-port.sh check` passes.
 - [ ] Diagnostic-only changes are in `port/diag/`, not in `port/`.

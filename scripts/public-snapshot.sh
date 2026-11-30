@@ -21,11 +21,15 @@ log() { printf '\033[1;36m[public]\033[0m %s\n' "$*"; }
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
-for f in CMakeLists.txt CHANGELOG.md VERSION LICENSE NOTICE.md \
+for f in CMakeLists.txt VERSION LICENSE NOTICE.md \
          PRIVACY.md SECURITY.md CONTRIBUTING.md CODE_OF_CONDUCT.md \
          .gitignore; do
   [[ -f "$ROOT_DIR/$f" ]] && cp -a "$ROOT_DIR/$f" "$OUT/"
 done
+# Public changelog and contributor guide: release-facing summaries only;
+# the internal versions contain console evidence and development history.
+cp -a "$ROOT_DIR/docs/PUBLIC-CHANGELOG.md" "$OUT/CHANGELOG.md"
+cp -a "$ROOT_DIR/docs/PUBLIC-CONTRIBUTING.md" "$OUT/CONTRIBUTING.md"
 
 # Standard GitHub templates (no code, no private data).
 if [[ -d "$ROOT_DIR/.github" ]]; then
@@ -48,6 +52,11 @@ for d in cmake packaging ps4 port scripts tools; do
   mkdir -p "$OUT/$d"
   rsync -a "${RSYNC_EXCLUDES[@]}" "$ROOT_DIR/$d/" "$OUT/$d/"
 done
+
+# Public developer documentation; the internal versions contain console
+# evidence, package history and diagnostic-only instructions.
+cp -a "$ROOT_DIR/docs/PUBLIC-PORT-README.md" "$OUT/port/README.md"
+cp -a "$ROOT_DIR/docs/PUBLIC-GNM-README.md" "$OUT/tools/gnm-engine/README.md"
 
 # PkgTool.Core is a .NET binary that needs the OpenSSL 1.1 compatibility
 # libraries on hosts whose system OpenSSL is newer.  They are a deliberate
