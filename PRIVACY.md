@@ -32,6 +32,18 @@ or publish personal data.**
 - GitHub releases are published only after the PKG has been validated on
   console (project rule).
 
+### Public release snapshot
+
+- The public tree excludes `docs/sessions/`, `build/`, `dist/`, console
+  logs, coredumps, `userdata`, playlists and local toolchains; those are
+  development evidence and can contain private identifiers.
+- Public release notes and status files are written in English and
+  contain only project information: no console IP/MAC addresses,
+  provider URLs, user paths or session metadata.
+- Before tagging, run `scripts/privacy-check.sh` and the public-docs
+  grep from `docs/PUBLISHING-0.1.3.md`. A single private match blocks the
+  release.
+
 ## 4. Third parties
 
 - Kodi, FFmpeg, curl, OpenSSL, CPython, SDL/OpenOrbis and the addons have

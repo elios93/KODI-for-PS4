@@ -9,7 +9,7 @@ AR=ar
 CANARY_FLAGS?=
 CFLAGS=-std=c11 -O2 -march=btver2 -Wall -Wextra -Wno-unused-parameter -D_BSD_SOURCE \
 	-I.. -I$(SHARED_PATH)/src -DUSE_OPENGNM -DGLSHIM_KODI -I$(OPENGNM_PATH)/include \
-	-I$(FREEGNM_PATH) $(CANARY_FLAGS)
+	-I$(FREEGNM_PATH) $(CANARY_FLAGS) -MMD -MP
 SRCS=glshim.c eglshim.c \
 	$(SHARED_PATH)/src/u/fs.c \
 	$(SHARED_PATH)/src/u/utility.c \
@@ -34,6 +34,12 @@ $(LIB): $(OBJS) $(OPENGNM_PATH)/libopengnm.a
 	$(AR) rcs $@ $(OBJS)
 
 clean:
-	rm -f $(OBJS) $(LIB)
+	rm -f $(OBJS) $(OBJS:.o=.d) $(LIB)
+
+# Rebuild objects when a shim or shared header changes; without this a
+# glshim.h edit could link stale objects after an incremental build.
+HEADERS=$(wildcard *.h) $(wildcard $(SHARED_PATH)/src/*.h)
+$(OBJS): $(HEADERS)
+-include $(OBJS:.o=.d)
 
 .PHONY: all clean

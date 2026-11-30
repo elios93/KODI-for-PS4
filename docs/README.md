@@ -1,16 +1,14 @@
-# Documentation — Kodi for PS4
+# Kodi PS4 documentation
 
-Start here:
+- [`STATUS.md`](STATUS.md) — public status.
+- [`RELEASE-0.1.3.md`](RELEASE-0.1.3.md) — release notes and validation.
+- [`PUBLISHING-0.1.3.md`](PUBLISHING-0.1.3.md) — public-tree/privacy checklist.
+- [`PS4-WCHAR-ABI.md`](PS4-WCHAR-ABI.md) — `wchar_t` ABI and shim table.
 
-- [`../README.md`](../README.md) — project overview, status and quick start.
-- [`STATUS.md`](STATUS.md) — validated features and known limitations.
-- [`BUILD.md`](BUILD.md) — toolchain, one-command build and packaging.
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) — port layers, video, audio, network and memory.
-- [`RELEASE.md`](RELEASE.md) — versioning, console validation and GitHub releases.
-- [`coding-rules.md`](coding-rules.md) — code and packaging rules.
-- [`COMMUNITY-STANDARDS.md`](COMMUNITY-STANDARDS.md) — repository/community checklist.
-- [`../port/README.md`](../port/README.md) — patch series workflow.
+Kodi itself is not part of this snapshot. Clone the official upstream
+into `src/kodi` before applying `port/`:
 
-The full development notes for the PS4 port are kept in the local
-development tree; this public repository contains the source, patches and
-the English project documentation.
+```bash
+git clone https://github.com/xbmc/xbmc.git src/kodi
+cd src/kodi && git checkout d686683a55d50e576dd282f53fb2bf9914931b38
+```

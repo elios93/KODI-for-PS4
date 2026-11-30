@@ -34,6 +34,10 @@ fi
 git -C "$SRC" fetch --all --tags
 git -C "$SRC" checkout "$COMMIT"
 git -C "$SRC" reset --hard "$COMMIT"
+# A patch may add a new file; a previous build leaves it untracked and the
+# next patch application would fail with "already exists".  The add-on clone
+# is disposable, so start every build from a clean tree.
+git -C "$SRC" clean -fdx
 
 # Local add-on fixes (read-error handling, size caps) live outside the Kodi
 # tree so the upstream add-on commit stays untouched.

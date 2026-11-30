@@ -1,7 +1,10 @@
 # PS4 port — patches outside the Kodi tree
 
 `src/kodi` is a disposable working tree. The source of truth for the port
-is this directory, split into two independent series:
+is this directory. The public release snapshot never contains `src/kodi`
+or the Kodi source; it contains only the release series, its scripts and
+public documentation. Clone the official upstream at the commit in
+`base.conf` before applying the port.
 
 ```text
 port/                 RELEASE
@@ -13,30 +16,84 @@ port/                 RELEASE
   series              release application order
   MANIFEST            release checksums
 
-port/diag/            DEVELOPMENT
+port/diag/            DEVELOPMENT (not published)
   base.conf
   patches/            release series plus the current work-in-progress
-  overlay/            FFmpeg and diagnostic helpers used by the WIP
+  overlay/            diagnostic helpers and probes
   series
   MANIFEST
 ```
 
-The goal is to keep Kodi as close to upstream as possible and avoid local
-commits inside `src/kodi`. Port changes live here and are applied when
-building or packaging.
-
 `port/` is the **release** series: platform and translator patches on the
-RC2 base. `port/diag/` is the **development** series used for the current
-console work. `0.1.2-alpha1` is built from `port/diag`; promotion of the
-validated changes to `port/` is still pending.
+RC2 base. Package `0.1.3` is built from `port/`. `port/diag/` is the
+development-only diagnostic series; it is excluded from the public
+snapshot and must not be used for a release package.
 
 `addons/` currently contains `script.ps4.launcher` and
 `pvr.iptvsimple`. `scripts/package-port.sh` copies them into the build tree
 before packaging; they are not applied to the Kodi source tree.
 
+`port/addons/pvr.iptvsimple/` is a small patch series applied by
+`scripts/build-pvr-iptvsimple.sh` on top of upstream commit `f917044`:
+
+- `0001-fileutils-read-error.patch`: read-error handling and size cap.
+- `0002-serialize-instance-startup.patch`: serializes PVR instance
+  startup/reload across instances.
+- `0003-gzip-bulk-append.patch`: one bulk append for the EPG gzip.
+- `0004-bounded-parse-error.patch`: bounds `GetParseErrorString()` to
+  a 4 KB window instead of copying the whole XMLTV on a parse error.
+- `0005-epg-cache-integrity.patch`: strict gzip/xz (`Z_STREAM_END`/
+  `LZMA_STREAM_END` + memlimit), read-error vs EOF, atomic `.tmp` +
+  `RenameFile` cache per instance, `bad_alloc`/`status_out_of_memory`
+  vs invalid XML, and the 5 s retry of a memory-deferred EPG load. It
+  uses the optional `PS4MemoryLoadBudget/Limit` and `PS4BulkAlloc`
+  symbols from the PS4 wrapper with a weak fallback.
+
 `python/sitecustomize.py` is copied into the embedded stdlib during
 packaging. It applies `TCP_NODELAY`, 1 MiB socket buffers and keepalive to
 Python add-on sockets. It does not set hosts, IP addresses, SSIDs or MTU.
+
+## Development and production packages
+
+The console receives **two** packages for each round:
+
+```text
+dist/kodi-ps4-<base>-dev.pkg    port/diag  APP_VER=<base>d  full media/logs
+dist/kodi-ps4-<base>-prod.pkg   port/      APP_VER=<base>   slim media
+```
+
+Build both with:
+
+```bash
+CONSOLE=<ip> ./scripts/package-variants.sh 0.1.2f --upload
+```
+
+The script applies each series with `--force`, builds and packages it, then
+uploads both to `/user/data/pkg` and `/data/FPKGi/Downloads` with `-dev` and
+`-prod` names. Use `--dev-only`/`--prod-only` to build one side, or
+`--no-upload` to keep the packages local.
+
+Rules:
+
+- The **dev** package is the current WIP plus diagnostics; it is the one
+  used to reproduce and instrument bugs on the console.
+- The **prod** package is the release series with `SLIM_PKG=1` (CPython
+  test/dev modules, desktop GL shaders and optional add-on payloads
+  removed). It must not contain active traces or canaries.
+- Capture the WIP into `port/diag` with:
+  `PORT_DIR=port/diag ./scripts/kodi-port.sh capture`.
+- Promote only the changes validated on the console from `port/diag` to
+  `port/`; do not capture the dev tree over the release series.
+
+Estado actual (2026-11-30): `0.1.2b` es el fallback estable. El PKG
+`0.1.3` se construye desde `port/` (`APP_VER=0.1.3`, `SLIM_PKG=0`) y el
+snapshot de código se etiqueta `v0.1.3-alpha1`; `port/diag/` contiene la
+serie de diagnóstico y no se publica ni se usa para el PKG de release.
+
+La validación de `0.1.2aj` cubrió el probe doble, `script.logviewer`,
+Weather y PVR con `PYTHONDONTWRITEBYTECODE=1`. La causa raíz del
+escritor `.pyc`/marshal de CPython sigue abierta; el workaround global
+está en `PreparePS4Environment`.
 
 ## Normal workflow
 

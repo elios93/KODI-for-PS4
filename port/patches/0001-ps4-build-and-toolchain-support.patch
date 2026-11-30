@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: kodi-ps4 dev <dev@kodi-ps4.local>
+From: kodi-ps4 dev <ale@kodi-ps4.local>
 Date: Sat, 14 Nov 2026 17:52:35 -0300
 Subject: [PATCH 01/12] ps4: build and toolchain support
 
@@ -384,7 +384,7 @@ index 0000000000..1b71ce1873
 +several add-on/logo threads resolve at once.  tcp_open() aborted the
 +whole HLS/channel switch on the first failure:
 +
-+  [tcp] Failed to resolve hostname <live-host>: Try again
++  [tcp] Failed to resolve hostname redirector.rudo.video: Try again
 +  OpenDemuxStream - Error creating demuxer
 +
 +Retry a few times with a short backoff before giving up.

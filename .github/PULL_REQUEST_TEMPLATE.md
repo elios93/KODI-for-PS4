@@ -6,7 +6,7 @@
 
 ## Related issue / session note
 
-<!-- Link the issue or the relevant documentation. -->
+<!-- Link the issue or docs/sessions/<date>.md. -->
 
 ## Type of change
 

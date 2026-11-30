@@ -37,7 +37,7 @@ PACKAGES=(
 # logs antiguos que se borran para que los nuevos no se confundan
 STALE_LOGS="core-canary.log sizetest.log reloc.log exreloc.log globdat.log ttls.log timp_all.log tcombo.log tmods.log tmods2.log tsyms.log tctors.log init.log render.log tthread.log audio.log input.log"
 
-if ! timeout 8 bash -c "cat < /dev/null > /dev/tcp/${CONSOLE}/${CONSOLE_PORT}" 2>/dev/null; then
+if ! timeout 8 bash -c 'cat < /dev/null > "/dev/tcp/$1/$2"' _ "$CONSOLE" "$CONSOLE_PORT" 2>/dev/null; then
   fail "la consola ${CONSOLE}:${CONSOLE_PORT} no responde"
   exit 1
 fi

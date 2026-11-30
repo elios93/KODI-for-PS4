@@ -10,14 +10,14 @@ Read, in this order:
 
 1. `README.md` — what works and how the port is organized.
 2. `port/README.md` — patch series, overlays and the capture/apply workflow.
-3. `docs/BUILD.md` — toolchain, build and packaging.
-4. `docs/ARCHITECTURE.md` — video, audio, network and add-on layers.
+3. `docs/UPSTREAM-SYNC.md` — mandatory upstream check before every build.
+4. `docs/ADDONS-SUPPORT.md` — the addon/Python support goal and limits.
 5. `PRIVACY.md` — what must never be committed.
 
 Do not change Kodi's logic, UI or behavior. The port provides translators
 (GLES/EGL→GNM, FFmpeg/network/TLS/DNS/audio) and the platform glue. A change
-that alters Kodi behavior needs a documented exception in the
-relevant port documentation or issue.
+that alters Kodi behavior needs a documented exception in
+`docs/sessions/<date>.md`.
 
 ## Development workflow
 

@@ -21,7 +21,7 @@ SAVE=""
 OUT="$(mktemp)"
 echo "escuchando ${CONSOLE}:${PORT} durante ${SECONDS_TO_RUN}s (lanza la app en la consola ahora)"
 
-timeout "${SECONDS_TO_RUN}" bash -c "exec 3<>/dev/tcp/${CONSOLE}/${PORT}; cat <&3" > "$OUT" 2>/dev/null &
+timeout "${SECONDS_TO_RUN}" bash -c 'exec 3<>"/dev/tcp/$1/$2"; cat <&3' _ "$CONSOLE" "$PORT" > "$OUT" 2>/dev/null &
 PID=$!
 
 sleep 1

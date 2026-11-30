@@ -1,0 +1,934 @@
+diff --git a/src/iptvsimple/Epg.cpp b/src/iptvsimple/Epg.cpp
+index 66efbca..f8c64c3 100644
+--- a/src/iptvsimple/Epg.cpp
++++ b/src/iptvsimple/Epg.cpp
+@@ -11,7 +11,11 @@
+ #include "utilities/Logger.h"
+ #include "utilities/XMLUtils.h"
+ 
++#include <cctype>
+ #include <chrono>
++#include <ctime>
++#include <cstring>
++#include <new>
+ #include <regex>
+ #include <thread>
+ 
+@@ -90,30 +94,55 @@ bool Epg::LoadEPG(time_t epgWindowStart, time_t epgWindowEnd)
+   auto started = std::chrono::high_resolution_clock::now();
+   Logger::Log(LEVEL_DEBUG, "%s - EPG Load Start", __FUNCTION__);
+ 
+-  if (m_xmltvLocation.empty())
++  bool beganLoading = false;
++  m_lastLoadNoMemory = false;
++  try
+   {
+-    Logger::Log(LEVEL_INFO, "%s - EPG file path is not configured. EPG not loaded.", __FUNCTION__);
+-    return false;
+-  }
++    if (m_xmltvLocation.empty())
++    {
++      Logger::Log(LEVEL_INFO, "%s - EPG file path is not configured. EPG not loaded.",
++                  __FUNCTION__);
++      return false;
++    }
+ 
+-  std::string data;
++    std::string data;
++
++    if (!GetXMLTVFileWithRetries(data))
++      return false;
+ 
+-  if (GetXMLTVFileWithRetries(data))
+-  {
+     std::string decompressedData;
+-    char* buffer = FillBufferFromXMLTVData(data, decompressedData);
++    bool noMemory = false;
++    char* buffer = FillBufferFromXMLTVData(data, decompressedData, noMemory);
+ 
+     if (!buffer)
++    {
++      if (noMemory)
++      {
++        m_lastLoadNoMemory = true;
++        Logger::Log(LEVEL_INFO, "%s - EPG load deferred: no memory budget", __FUNCTION__);
++      }
++      else
++        DeleteEPGCache();
+       return false;
++    }
+ 
+     xml_document xmlDoc;
+     xml_parse_result result = xmlDoc.load_string(buffer);
+ 
+     if (!result)
+     {
++      if (result.status == status_out_of_memory)
++      {
++        m_lastLoadNoMemory = true;
++        Logger::Log(LEVEL_ERROR, "%s - EPG parse deferred: out of memory", __FUNCTION__);
++        return false;
++      }
++
+       std::string errorString;
+       int offset = GetParseErrorString(buffer, result.offset, errorString);
+-      Logger::Log(LEVEL_ERROR, "%s - Unable parse EPG XML: %s, offset: %d: \n[ %s \n]", __FUNCTION__, result.description(), offset, errorString.c_str());
++      Logger::Log(LEVEL_ERROR, "%s - Unable parse EPG XML: %s, offset: %d: \n[ %s \n]",
++                  __FUNCTION__, result.description(), offset, errorString.c_str());
++      DeleteEPGCache();
+       return false;
+     }
+ 
+@@ -121,26 +150,35 @@ bool Epg::LoadEPG(time_t epgWindowStart, time_t epgWindowEnd)
+     if (!rootElement)
+     {
+       Logger::Log(LEVEL_ERROR, "%s - Invalid EPG XML: no <tv> tag found", __FUNCTION__);
++      DeleteEPGCache();
+       return false;
+     }
+ 
++    beganLoading = true;
+     if (!LoadChannelEpgs(rootElement))
+       return false;
+ 
+     LoadEpgEntries(rootElement, epgWindowStart, epgWindowEnd);
+ 
+     xmlDoc.reset();
++
++    LoadGenres();
++
++    if (m_settings->GetEpgLogosMode() != EpgLogosMode::IGNORE_XMLTV)
++      ApplyChannelsLogosFromEPG();
+   }
+-  else
++  catch (const std::bad_alloc&)
+   {
++    m_lastLoadNoMemory = true;
++    Logger::Log(LEVEL_ERROR, "%s - out of memory loading EPG", __FUNCTION__);
++    if (beganLoading)
++    {
++      m_channelEpgs.clear();
++      m_genreMappings.clear();
++    }
+     return false;
+   }
+ 
+-  LoadGenres();
+-
+-  if (m_settings->GetEpgLogosMode() != EpgLogosMode::IGNORE_XMLTV)
+-    ApplyChannelsLogosFromEPG();
+-
+   int milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::high_resolution_clock::now() - started).count();
+ 
+@@ -149,6 +187,14 @@ bool Epg::LoadEPG(time_t epgWindowStart, time_t epgWindowEnd)
+   return true;
+ }
+ 
++void Epg::DeleteEPGCache()
++{
++  const std::string cachePath = FileUtils::GetUserDataAddonFilePath(
++      m_settings->GetUserPath(), m_settings->GetXMLTVCacheFilename());
++  if (FileUtils::DeleteFile(cachePath))
++    Logger::Log(LEVEL_ERROR, "%s - removed invalid EPG cache", __FUNCTION__);
++}
++
+ bool Epg::GetXMLTVFileWithRetries(std::string& data)
+ {
+   int bytesRead = 0;
+@@ -157,11 +203,21 @@ bool Epg::GetXMLTVFileWithRetries(std::string& data)
+   // Cache is only allowed if refresh mode is disabled
+   bool useEPGCache = m_settings->GetM3URefreshMode() != RefreshMode::DISABLED ? false : m_settings->UseEPGCache();
+ 
++  bool noMemory = false;
+   while (count < 3) // max 3 tries
+   {
+-    if ((bytesRead = FileUtils::GetCachedFileContents(m_settings, m_settings->GetXMLTVCacheFilename(), m_xmltvLocation, data, useEPGCache)) != 0)
++    if ((bytesRead = FileUtils::GetCachedFileContents(m_settings, m_settings->GetXMLTVCacheFilename(),
++                                                      m_xmltvLocation, data, useEPGCache,
++                                                      &noMemory)) != 0)
+       break;
+ 
++    if (noMemory)
++    {
++      m_lastLoadNoMemory = true;
++      Logger::Log(LEVEL_INFO, "%s - EPG load deferred: no memory budget", __FUNCTION__);
++      return false;
++    }
++
+     Logger::Log(LEVEL_ERROR, "%s - Unable to load EPG file '%s':  file is missing or empty. :%dth try.", __FUNCTION__, m_xmltvLocation.c_str(), ++count);
+ 
+     if (count < 3)
+@@ -177,57 +233,85 @@ bool Epg::GetXMLTVFileWithRetries(std::string& data)
+   return true;
+ }
+ 
+-char* Epg::FillBufferFromXMLTVData(std::string& data, std::string& decompressedData)
++char* Epg::FillBufferFromXMLTVData(std::string& data, std::string& decompressedData,
++                                  bool& noMemory)
+ {
+   char* buffer = nullptr;
++  size_t bufferSize = 0;
++  const size_t dataSize = data.size();
++  noMemory = false;
+ 
+   // gzip packed
+-  if (data[0] == '\x1F' && data[1] == '\x8B' && data[2] == '\x08')
++  if (dataSize >= 3 && data[0] == '\x1F' && data[1] == '\x8B' && data[2] == '\x08')
+   {
+-    if (!FileUtils::GzipInflate(data, decompressedData))
++    if (!FileUtils::GzipInflate(data, decompressedData, noMemory) || decompressedData.empty())
+     {
+-      Logger::Log(LEVEL_ERROR, "%s - Invalid EPG file '%s': unable to decompress gzip file.", __FUNCTION__, m_xmltvLocation.c_str());
++      if (!noMemory)
++        Logger::Log(LEVEL_ERROR, "%s - Invalid EPG file '%s': unable to decompress gzip file.",
++                    __FUNCTION__, m_xmltvLocation.c_str());
+       return nullptr;
+     }
+     buffer = &(decompressedData[0]);
++    bufferSize = decompressedData.size();
+   }
+   // xz packed
+-  else if (data[0] == '\xFD' && data[1] == '7' && data[2] == 'z' &&
++  else if (dataSize >= 6 && data[0] == '\xFD' && data[1] == '7' && data[2] == 'z' &&
+            data[3] == 'X' && data[4] == 'Z' && data[5] == '\x00')
+   {
+-    if (!FileUtils::XzDecompress(data, decompressedData))
++    if (!FileUtils::XzDecompress(data, decompressedData, noMemory) || decompressedData.empty())
+     {
+-      Logger::Log(LEVEL_ERROR, "%s - Invalid EPG file '%s': unable to decompress xz/7z file.", __FUNCTION__, m_xmltvLocation.c_str());
++      if (!noMemory)
++        Logger::Log(LEVEL_ERROR, "%s - Invalid EPG file '%s': unable to decompress xz/7z file.",
++                    __FUNCTION__, m_xmltvLocation.c_str());
+       return nullptr;
+     }
+     buffer = &(decompressedData[0]);
++    bufferSize = decompressedData.size();
+   }
+-  else
++  else if (dataSize > 0)
+   {
+     buffer = &(data[0]);
++    bufferSize = dataSize;
++  }
++
++  if (!buffer || bufferSize == 0)
++  {
++    Logger::Log(LEVEL_ERROR, "%s - Invalid EPG file '%s': empty file.", __FUNCTION__,
++                m_xmltvLocation.c_str());
++    return nullptr;
+   }
+ 
+-  XmltvFileFormat fileFormat = GetXMLTVFileFormat(buffer);
++  XmltvFileFormat fileFormat = GetXMLTVFileFormat(buffer, bufferSize);
+ 
+   if (fileFormat == XmltvFileFormat::INVALID)
+   {
+-    Logger::Log(LEVEL_ERROR, "%s - Invalid EPG file '%s': unable to parse file.", __FUNCTION__, m_xmltvLocation.c_str());
++    Logger::Log(LEVEL_ERROR, "%s - Invalid EPG file '%s': unable to parse file.", __FUNCTION__,
++                m_xmltvLocation.c_str());
+     return nullptr;
+   }
+ 
+   if (fileFormat == XmltvFileFormat::TAR_ARCHIVE)
++  {
++    if (bufferSize < 0x200)
++    {
++      Logger::Log(LEVEL_ERROR, "%s - Invalid EPG file '%s': truncated tar header.", __FUNCTION__,
++                  m_xmltvLocation.c_str());
++      return nullptr;
++    }
+     buffer += 0x200; // RECORDSIZE = 512
++  }
+ 
+   return buffer;
+ }
+ 
+ namespace {
+ 
+-char GetLastValidCharInBuffer(const char* buffer)
++char GetLastValidCharInBuffer(const char* buffer, size_t size)
+ {
+-  size_t charIndex = std::strlen(buffer) - 1;
+-  char lastValidChar = buffer[charIndex];
++  if (size == 0)
++    return '\0';
+ 
++  size_t charIndex = size - 1;
+   while (charIndex != 0 &&
+          (buffer[charIndex] == ' ' ||
+           buffer[charIndex] == '\t'||
+@@ -236,37 +320,43 @@ char GetLastValidCharInBuffer(const char* buffer)
+           buffer[charIndex] == '\f' ||
+           buffer[charIndex] == '\v'))
+   {
+-    lastValidChar = buffer[--charIndex];
++    --charIndex;
+   }
+ 
+-  return lastValidChar;
++  return buffer[charIndex];
+ }
+ 
+ } // unnamed namespace
+ 
+-const XmltvFileFormat Epg::GetXMLTVFileFormat(const char* buffer)
++const XmltvFileFormat Epg::GetXMLTVFileFormat(const char* buffer, size_t size)
+ {
+-  if (!buffer)
++  if (!buffer || size == 0)
+     return XmltvFileFormat::INVALID;
+ 
+-  if ((buffer[0] == '\x3C' && GetLastValidCharInBuffer(buffer) == '\x3E') || // Start with < and ends with >
+-      (buffer[0] == '\x3C' && buffer[1] == '\x3F' &&  buffer[2] == '\x78' && // xml should starts with '<?xml'
+-       buffer[3] == '\x6D' && buffer[4] == '\x6C'))
++  if (buffer[0] == '\x3C')
+   {
+-    return XmltvFileFormat::NORMAL;
++    if (GetLastValidCharInBuffer(buffer, size) == '\x3E') // Start with < and ends with >
++      return XmltvFileFormat::NORMAL;
++
++    if (size >= 5 && buffer[1] == '\x3F' && buffer[2] == '\x78' &&
++        buffer[3] == '\x6D' && buffer[4] == '\x6C') // xml starts with '<?xml'
++      return XmltvFileFormat::NORMAL;
+   }
+ 
+   // check for BOM
+-  if (buffer[0] != '\xEF' || buffer[1] != '\xBB' || buffer[2] != '\xBF')
++  if (size >= 3 && buffer[0] == '\xEF' && buffer[1] == '\xBB' && buffer[2] == '\xBF')
++    return XmltvFileFormat::NORMAL;
++
++  // check for tar archive; 0x101 is the magic offset and a tar header is 512 B
++  if (size >= 0x200)
+   {
+-    // check for tar archive
+-    if (strcmp(buffer + 0x101, "ustar") || strcmp(buffer + 0x101, "GNUtar"))
++    const char* tarMagic = buffer + 0x101;
++    if (std::strncmp(tarMagic, "ustar", 5) == 0 ||
++        std::strncmp(tarMagic, "GNUtar", 6) == 0)
+       return XmltvFileFormat::TAR_ARCHIVE;
+-    else
+-      return XmltvFileFormat::INVALID;
+   }
+ 
+-  return XmltvFileFormat::NORMAL;
++  return XmltvFileFormat::INVALID;
+ }
+ 
+ bool Epg::LoadChannelEpgs(const xml_node& rootElement)
+@@ -394,14 +484,20 @@ PVR_ERROR Epg::GetEPGForChannel(int channelUid, time_t epgWindowStart, time_t ep
+ 
+     if (epgWindowStart > m_lastStart || epgWindowEnd > m_lastEnd)
+     {
+-      // reload EPG for new time interval only
+-      LoadEPG(epgWindowStart, epgWindowEnd);
++      const int64_t nowMs = static_cast<int64_t>(std::time(nullptr)) * 1000;
++      /* A failed memory budget is retried after 5 s so the guard can release
++       * textures.  Invalid XML is not retried for the same window. */
++      if (!m_lastLoadNoMemory || nowMs - m_lastLoadAttemptMs >= 5000)
+       {
++        m_lastLoadAttemptMs = nowMs;
++        const bool loaded = LoadEPG(epgWindowStart, epgWindowEnd);
+         MergeEpgDataIntoMedia();
+ 
+-        // doesn't matter is epg loaded or not we shouldn't try to load it for same interval
+-        m_lastStart = static_cast<int>(epgWindowStart);
+-        m_lastEnd = static_cast<int>(epgWindowEnd);
++        if (loaded || !m_lastLoadNoMemory)
++        {
++          m_lastStart = static_cast<int>(epgWindowStart);
++          m_lastEnd = static_cast<int>(epgWindowEnd);
++        }
+       }
+     }
+ 
+diff --git a/src/iptvsimple/Epg.h b/src/iptvsimple/Epg.h
+index def06f8..2b2a9f7 100644
+--- a/src/iptvsimple/Epg.h
++++ b/src/iptvsimple/Epg.h
+@@ -14,6 +14,8 @@
+ #include "data/EpgEntry.h"
+ #include "data/EpgGenre.h"
+ 
++#include <cstddef>
++#include <cstdint>
+ #include <memory>
+ #include <string>
+ #include <vector>
+@@ -55,12 +57,14 @@ namespace iptvsimple
+     int GetEPGTimezoneShiftSecs(const data::Channel& myChannel) const;
+ 
+   private:
+-    static const XmltvFileFormat GetXMLTVFileFormat(const char* buffer);
++    static const XmltvFileFormat GetXMLTVFileFormat(const char* buffer, size_t size);
+     static void MoveOldGenresXMLFileToNewLocation();
+ 
++    void DeleteEPGCache();
+     bool LoadEPG(time_t iStart, time_t iEnd);
+     bool GetXMLTVFileWithRetries(std::string& data);
+-    char* FillBufferFromXMLTVData(std::string& data, std::string& decompressedData);
++    char* FillBufferFromXMLTVData(std::string& data, std::string& decompressedData,
++                                  bool& noMemory);
+     bool LoadChannelEpgs(const pugi::xml_node& rootElement);
+     void LoadEpgEntries(const pugi::xml_node& rootElement, int epgWindowStart, int epgWindowEnd);
+     bool LoadGenres();
+@@ -77,6 +81,8 @@ namespace iptvsimple
+     bool m_tsOverride;
+     int m_lastStart;
+     int m_lastEnd;
++    bool m_lastLoadNoMemory = false;
++    int64_t m_lastLoadAttemptMs = 0;
+     int m_epgMaxPastDays;
+     int m_epgMaxFutureDays;
+     long m_epgMaxPastDaysSeconds;
+diff --git a/src/iptvsimple/utilities/FileUtils.cpp b/src/iptvsimple/utilities/FileUtils.cpp
+index 6876f55..e57367f 100644
+--- a/src/iptvsimple/utilities/FileUtils.cpp
++++ b/src/iptvsimple/utilities/FileUtils.cpp
+@@ -12,13 +12,56 @@
+ #include <lzma.h>
+ #include <zlib.h>
+ 
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <limits>
++#include <new>
++
+ using namespace iptvsimple;
+ using namespace iptvsimple::utilities;
+ 
++/* PS4 memory policy from the platform wrapper.  The symbol is weak so the
++ * add-on still builds/runs on platforms without it (upstream behaviour: no
++ * artificial cap).  On PS4 it measures the live flexible heap and returns 0
++ * when the guard's headroom cannot absorb the request. */
++#if defined(__GNUC__) || defined(__clang__)
++extern "C" size_t PS4MemoryLoadBudget(size_t requested, const char* tag) __attribute__((weak));
++extern "C" size_t PS4MemoryLoadLimit(void) __attribute__((weak));
++extern "C" void* PS4BulkAlloc(size_t bytes, const char* tag) __attribute__((weak));
++extern "C" void* PS4BulkResize(void* ptr, size_t bytes, const char* tag) __attribute__((weak));
++extern "C" void PS4BulkFree(void* ptr) __attribute__((weak));
++#endif
++
+ namespace
+ {
+-// A malformed or hostile M3U/EPG must not be able to exhaust the console heap.
+-constexpr size_t MAX_FILE_CONTENTS = 64 * 1024 * 1024;
++bool MemoryBudgetAllows(size_t requested, const char* tag)
++{
++#if defined(__GNUC__) || defined(__clang__)
++  if (PS4MemoryLoadBudget)
++    return PS4MemoryLoadBudget(requested, tag) == requested;
++#endif
++  return true;
++}
++
++size_t MemoryBudgetLimit()
++{
++#if defined(__GNUC__) || defined(__clang__)
++  if (PS4MemoryLoadLimit)
++    return PS4MemoryLoadLimit();
++#endif
++  return std::numeric_limits<size_t>::max();
++}
++
++bool BulkAvailable()
++{
++#if defined(__GNUC__) || defined(__clang__)
++  return PS4BulkAlloc != nullptr && PS4BulkResize != nullptr && PS4BulkFree != nullptr;
++#else
++  return false;
++#endif
++}
+ } // namespace
+ 
+ std::string FileUtils::PathCombine(const std::string& path, const std::string& fileName)
+@@ -51,28 +94,59 @@ std::string FileUtils::GetUserDataAddonFilePath(const std::string& userFilePath,
+   return PathCombine(userFilePath, fileName);
+ }
+ 
+-int FileUtils::GetFileContents(const std::string& url, std::string& content)
++int FileUtils::GetFileContents(const std::string& url, std::string& content, bool* noMemory)
+ {
++  if (noMemory)
++    *noMemory = false;
+   content.clear();
+   kodi::vfs::CFile file;
+-  if (file.OpenFile(url))
++  if (!file.OpenFile(url))
++    return 0;
++
++  char buffer[1024];
++  try
+   {
+-    char buffer[1024];
+-    int bytesRead;
+-    while ((bytesRead = file.Read(buffer, sizeof(buffer))) > 0)
++    for (;;)
+     {
+-      if (content.size() + static_cast<size_t>(bytesRead) > MAX_FILE_CONTENTS)
++      const auto bytesRead = file.Read(buffer, sizeof(buffer));
++      if (bytesRead == 0)
++        break;
++      if (bytesRead < 0)
+       {
+-        Logger::Log(LEVEL_ERROR, "%s - file '%s' exceeds %zu bytes", __FUNCTION__,
+-                    url.c_str(), MAX_FILE_CONTENTS);
++        /* A read error is not EOF: returning the prefix would cache or parse a
++         * truncated M3U/EPG.  Treat it as an empty file so the caller retries. */
++        Logger::Log(LEVEL_ERROR, "%s - read error on '%s'", __FUNCTION__, url.c_str());
+         content.clear();
+-        break;
++        return 0;
+       }
+-      content.append(buffer, bytesRead);
++      const size_t bytes = static_cast<size_t>(bytesRead);
++      if (bytes > std::numeric_limits<size_t>::max() - content.size())
++      {
++        Logger::Log(LEVEL_ERROR, "%s - file '%s' size overflow", __FUNCTION__, url.c_str());
++        content.clear();
++        return 0;
++      }
++      const size_t newSize = content.size() + bytes;
++      if (!MemoryBudgetAllows(newSize, "m3u-epg"))
++      {
++        Logger::Log(LEVEL_ERROR, "%s - no memory budget for '%s' at %zu bytes", __FUNCTION__,
++                    url.c_str(), newSize);
++        if (noMemory)
++          *noMemory = true;
++        content.clear();
++        return 0;
++      }
++      content.append(buffer, bytes);
+     }
+   }
++  catch (const std::bad_alloc&)
++  {
++    Logger::Log(LEVEL_ERROR, "%s - out of memory reading '%s'", __FUNCTION__, url.c_str());
++    content.clear();
++    return 0;
++  }
+ 
+-  return content.length();
++  return static_cast<int>(content.size());
+ }
+ 
+ /*
+@@ -81,116 +155,230 @@ int FileUtils::GetFileContents(const std::string& url, std::string& content)
+  * http://windrealm.org
+  */
+ 
+-bool FileUtils::GzipInflate(const std::string& compressedBytes, std::string& uncompressedBytes)
++bool FileUtils::GzipInflate(const std::string& compressedBytes, std::string& uncompressedBytes,
++                            bool& noMemory)
+ {
+-  if (compressedBytes.size() == 0)
+-  {
+-    uncompressedBytes = compressedBytes;
++  noMemory = false;
++  uncompressedBytes.clear();
++  if (compressedBytes.empty())
+     return true;
+-  }
+ 
+-  uncompressedBytes.clear();
++  if (compressedBytes.size() > std::numeric_limits<unsigned int>::max())
++  {
++    Logger::Log(LEVEL_ERROR, "%s - gzip input too large", __FUNCTION__);
++    return false;
++  }
+ 
+-  unsigned uncompLength = compressedBytes.size();
+-  const unsigned half_length = compressedBytes.size() / 2;
++  size_t uncompLength = compressedBytes.size();
++  const size_t halfLength = std::max<size_t>(uncompLength / 2, 16 * 1024);
+ 
+-  char* uncomp = static_cast<char*>(calloc(sizeof(char), uncompLength));
++  const bool bulk = BulkAvailable();
++  char* uncomp = nullptr;
++  if (bulk)
++  {
++    uncomp = static_cast<char*>(PS4BulkAlloc(uncompLength, "epg-gzip"));
++  }
++  else
++  {
++    if (!MemoryBudgetAllows(uncompLength, "epg-gzip"))
++    {
++      noMemory = true;
++      return false;
++    }
++    uncomp = static_cast<char*>(calloc(1, uncompLength));
++  }
++  if (!uncomp)
++  {
++    noMemory = true;
++    return false;
++  }
+ 
+-  z_stream strm;
+-  strm.next_in = (Bytef*)compressedBytes.c_str();
+-  strm.avail_in = compressedBytes.size();
++  z_stream strm{};
++  strm.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(compressedBytes.data()));
++  strm.avail_in = static_cast<unsigned int>(compressedBytes.size());
+   strm.total_out = 0;
+   strm.zalloc = Z_NULL;
+   strm.zfree = Z_NULL;
+ 
+-  int status = inflateInit2(&strm, 16 + MAX_WBITS);
+-  if (status != Z_OK)
++  if (inflateInit2(&strm, 16 + MAX_WBITS) != Z_OK)
+   {
+-    free(uncomp);
++    if (bulk)
++      PS4BulkFree(uncomp);
++    else
++      free(uncomp);
+     return false;
+   }
+ 
+   bool done = false;
++  bool ok = false;
+   while (!done)
+   {
+-    // If our output buffer is too small
+     if (strm.total_out >= uncompLength)
+     {
+-      // Increase size of output buffer
+-      uncomp = static_cast<char*>(realloc(uncomp, uncompLength + half_length));
+-      if (!uncomp)
+-        return false;
+-      uncompLength += half_length;
++      if (uncompLength > std::numeric_limits<size_t>::max() - halfLength)
++      {
++        noMemory = true;
++        break;
++      }
++      const size_t newLength = uncompLength + halfLength;
++      if (!bulk && !MemoryBudgetAllows(newLength, "epg-gzip"))
++      {
++        noMemory = true;
++        break;
++      }
++      char* grown = bulk ? static_cast<char*>(PS4BulkResize(uncomp, newLength, "epg-gzip"))
++                         : static_cast<char*>(realloc(uncomp, newLength));
++      if (!grown)
++      {
++        noMemory = true;
++        break;
++      }
++      uncomp = grown;
++      uncompLength = newLength;
+     }
+ 
+     strm.next_out = reinterpret_cast<Bytef*>(uncomp + strm.total_out);
+-    strm.avail_out = uncompLength - strm.total_out;
++    const size_t remaining = uncompLength - strm.total_out;
++    strm.avail_out = static_cast<unsigned int>(
++        std::min<size_t>(remaining, std::numeric_limits<unsigned int>::max()));
+ 
+-    // Inflate another chunk.
+-    int err = inflate(&strm, Z_SYNC_FLUSH);
++    const uLong outBefore = strm.total_out;
++    const unsigned int inBefore = strm.avail_in;
++    const int err = inflate(&strm, Z_NO_FLUSH);
+     if (err == Z_STREAM_END)
++    {
+       done = true;
+-    else if (err != Z_OK)
++      break;
++    }
++    /* Z_BUF_ERROR with a full output buffer is not truncation; the next loop
++     * grows the buffer.  Any other error or a no-progress call means the
++     * stream is incomplete or corrupt. */
++    if (err == Z_BUF_ERROR && strm.avail_out == 0)
++      continue;
++    if (err != Z_OK)
++      break;
++    if (strm.total_out == outBefore && strm.avail_in == inBefore)
+       break;
+   }
+ 
+-  status = inflateEnd(&strm);
+-  if (status != Z_OK)
++  const size_t totalOut = static_cast<size_t>(strm.total_out);
++  const int endStatus = inflateEnd(&strm);
++  if (done && endStatus == Z_OK)
+   {
+-    free(uncomp);
+-    return false;
++    /* The scratch is bulk-mapped, but uncompressedBytes is a std::string on
++     * the normal heap: check its own allocation before assigning. */
++    if (!MemoryBudgetAllows(totalOut, "epg-output"))
++    {
++      noMemory = true;
++    }
++    else
++    {
++      try
++      {
++        uncompressedBytes.assign(uncomp, totalOut);
++        ok = true;
++      }
++      catch (const std::bad_alloc&)
++      {
++        noMemory = true;
++        Logger::Log(LEVEL_ERROR, "%s - out of memory decompressing gzip", __FUNCTION__);
++      }
++    }
+   }
+ 
+-  /* One bulk append instead of one operator new per output byte: the EPG
+-   * can decompress to several megabytes and the per-byte loop kept the
+-   * flexible heap busy while video was starting. */
+-  uncompressedBytes.append(uncomp, strm.total_out);
+-
+-  free(uncomp);
+-  return true;
++  if (bulk)
++    PS4BulkFree(uncomp);
++  else
++    free(uncomp);
++  return ok;
+ }
+ 
+-bool FileUtils::XzDecompress(const std::string& compressedBytes, std::string& uncompressedBytes)
++bool FileUtils::XzDecompress(const std::string& compressedBytes, std::string& uncompressedBytes,
++                             bool& noMemory)
+ {
+-  if (compressedBytes.size() == 0)
+-  {
+-    uncompressedBytes = compressedBytes;
++  noMemory = false;
++  uncompressedBytes.clear();
++  if (compressedBytes.empty())
+     return true;
+-  }
+ 
+-  uncompressedBytes.clear();
++  const size_t limit = MemoryBudgetLimit();
++  if (limit == 0)
++  {
++    noMemory = true;
++    return false;
++  }
+ 
+   lzma_stream strm = LZMA_STREAM_INIT;
+-  lzma_ret ret = lzma_stream_decoder(&strm, UINT64_MAX, LZMA_TELL_UNSUPPORTED_CHECK | LZMA_CONCATENATED);
+-
++  lzma_ret ret = lzma_stream_decoder(&strm, limit, LZMA_TELL_UNSUPPORTED_CHECK | LZMA_CONCATENATED);
+   if (ret != LZMA_OK)
++  {
++    noMemory = true;
+     return false;
++  }
+ 
+-  uint8_t* in_buf = (uint8_t*) compressedBytes.c_str();
+-  uint8_t out_buf[LZMA_OUT_BUF_MAX];
+-  size_t out_len;
+-
+-  strm.next_in = in_buf;
++  strm.next_in = reinterpret_cast<const uint8_t*>(compressedBytes.data());
+   strm.avail_in = compressedBytes.size();
+-  do
++
++  uint8_t out_buf[LZMA_OUT_BUF_MAX];
++  bool done = false;
++  bool ok = false;
++  while (!done)
+   {
+     strm.next_out = out_buf;
+     strm.avail_out = LZMA_OUT_BUF_MAX;
+     ret = lzma_code(&strm, LZMA_FINISH);
+ 
+-    out_len = LZMA_OUT_BUF_MAX - strm.avail_out;
+-    uncompressedBytes.append((char*) out_buf, out_len);
+-    out_buf[0] = 0;
+-  } while (strm.avail_out == 0);
+-  lzma_end (&strm);
++    const size_t out_len = LZMA_OUT_BUF_MAX - strm.avail_out;
++    if (out_len > std::numeric_limits<size_t>::max() - uncompressedBytes.size())
++    {
++      noMemory = true;
++      break;
++    }
++    const size_t newSize = uncompressedBytes.size() + out_len;
++    if (out_len > 0 && !MemoryBudgetAllows(newSize, "epg-xz"))
++    {
++      noMemory = true;
++      break;
++    }
++    if (out_len > 0)
++    {
++      try
++      {
++        uncompressedBytes.append(reinterpret_cast<const char*>(out_buf), out_len);
++      }
++      catch (const std::bad_alloc&)
++      {
++        noMemory = true;
++        Logger::Log(LEVEL_ERROR, "%s - out of memory decompressing xz", __FUNCTION__);
++        break;
++      }
++    }
++
++    if (ret == LZMA_STREAM_END)
++    {
++      done = true;
++      ok = true;
++      break;
++    }
++    if (ret == LZMA_MEMLIMIT_ERROR)
++      noMemory = true;
++    if (ret != LZMA_OK)
++      break;
++    if (out_len == 0)
++      break;
++  }
+ 
+-  return true;
++  lzma_end(&strm);
++  return done && ok;
+ }
+ 
+ int FileUtils::GetCachedFileContents(std::shared_ptr<iptvsimple::InstanceSettings>& settings,
+                                      const std::string& cachedName, const std::string& filePath,
+-                                     std::string& contents, const bool useCache /* false */)
++                                     std::string& contents, const bool useCache /* false */,
++                                     bool* noMemory /* nullptr */)
+ {
++  if (noMemory)
++    *noMemory = false;
+   bool needReload = false;
+   const std::string cachedPath = FileUtils::GetUserDataAddonFilePath(settings->GetUserPath(), cachedName);
+ 
+@@ -212,21 +400,38 @@ int FileUtils::GetCachedFileContents(std::shared_ptr<iptvsimple::InstanceSetting
+ 
+   if (needReload)
+   {
+-    FileUtils::GetFileContents(filePath, contents);
+-
+-    // write to cache
+-    if (useCache && contents.length() > 0)
++    const int bytesRead = FileUtils::GetFileContents(filePath, contents, noMemory);
++    if (bytesRead <= 0)
++      return 0;
++
++    /* Write to a temporary file and rename it only after the complete content
++     * is on disk.  An interrupted write must not leave a truncated cache
++     * that the next start would parse as a valid XMLTV. */
++    if (useCache)
+     {
++      const std::string tempPath = cachedPath + ".tmp";
+       kodi::vfs::CFile file;
+-      if (file.OpenFileForWrite(cachedPath, true))
++      if (!file.OpenFileForWrite(tempPath, true))
++      {
++        Logger::Log(LEVEL_ERROR, "%s - unable to open cache temporary file", __FUNCTION__);
++      }
++      else
+       {
+-        file.Write(contents.c_str(), contents.length());
++        const auto written = file.Write(contents.c_str(), contents.size());
++        file.Close();
++        if (written == static_cast<ssize_t>(contents.size()) &&
++            kodi::vfs::RenameFile(tempPath, cachedPath))
++        {
++          return bytesRead;
++        }
++        Logger::Log(LEVEL_ERROR, "%s - failed to commit cache file", __FUNCTION__);
++        kodi::vfs::DeleteFile(tempPath);
+       }
+     }
+-    return contents.length();
++    return bytesRead;
+   }
+ 
+-  return FileUtils::GetFileContents(cachedPath, contents);
++  return FileUtils::GetFileContents(cachedPath, contents, noMemory);
+ }
+ 
+ bool FileUtils::FileExists(const std::string& file)
+@@ -315,19 +520,38 @@ std::string FileUtils::ReadFileContents(kodi::vfs::CFile& file)
+   std::string fileContents;
+ 
+   char buffer[1024];
+-  int bytesRead = 0;
+-
+-  // Read until EOF or explicit error
+-  while ((bytesRead = file.Read(buffer, sizeof(buffer) - 1)) > 0)
++  try
+   {
+-    if (fileContents.size() + static_cast<size_t>(bytesRead) > MAX_FILE_CONTENTS)
++    for (;;)
+     {
+-      Logger::Log(LEVEL_ERROR, "%s - file exceeds %zu bytes", __FUNCTION__,
+-                  MAX_FILE_CONTENTS);
+-      fileContents.clear();
+-      break;
++      const auto bytesRead = file.Read(buffer, sizeof(buffer) - 1);
++      if (bytesRead == 0)
++        break;
++      if (bytesRead < 0)
++      {
++        Logger::Log(LEVEL_ERROR, "%s - read error", __FUNCTION__);
++        return {};
++      }
++
++      const size_t bytes = static_cast<size_t>(bytesRead);
++      if (bytes > std::numeric_limits<size_t>::max() - fileContents.size())
++      {
++        Logger::Log(LEVEL_ERROR, "%s - file size overflow", __FUNCTION__);
++        return {};
++      }
++      const size_t newSize = fileContents.size() + bytes;
++      if (!MemoryBudgetAllows(newSize, "file"))
++      {
++        Logger::Log(LEVEL_ERROR, "%s - no memory budget at %zu bytes", __FUNCTION__, newSize);
++        return {};
++      }
++      fileContents.append(buffer, bytes);
+     }
+-    fileContents.append(buffer, bytesRead);
++  }
++  catch (const std::bad_alloc&)
++  {
++    Logger::Log(LEVEL_ERROR, "%s - out of memory", __FUNCTION__);
++    return {};
+   }
+ 
+   return fileContents;
+diff --git a/src/iptvsimple/utilities/FileUtils.h b/src/iptvsimple/utilities/FileUtils.h
+index 1ce8752..8eb827a 100644
+--- a/src/iptvsimple/utilities/FileUtils.h
++++ b/src/iptvsimple/utilities/FileUtils.h
+@@ -17,19 +17,23 @@ namespace iptvsimple
+ 
+   namespace utilities
+   {
+-    static const int LZMA_OUT_BUF_MAX = 409600;
++    static const int LZMA_OUT_BUF_MAX = 64 * 1024;
+ 
+     class FileUtils
+     {
+     public:
+       static std::string PathCombine(const std::string& path, const std::string& fileName);
+       static std::string GetUserDataAddonFilePath(const std::string& userFilePath, const std::string& fileName);
+-      static int GetFileContents(const std::string& url, std::string& content);
+-      static bool GzipInflate(const std::string& compressedBytes, std::string& uncompressedBytes);
+-      static bool XzDecompress(const std::string& compressedBytes, std::string& uncompressedBytes);
++      static int GetFileContents(const std::string& url, std::string& content,
++                                 bool* noMemory = nullptr);
++      static bool GzipInflate(const std::string& compressedBytes, std::string& uncompressedBytes,
++                              bool& noMemory);
++      static bool XzDecompress(const std::string& compressedBytes, std::string& uncompressedBytes,
++                               bool& noMemory);
+       static int GetCachedFileContents(std::shared_ptr<iptvsimple::InstanceSettings>& settings,
+                                        const std::string& cachedName, const std::string& filePath,
+-                                       std::string& content, const bool useCache = false);
++                                       std::string& content, const bool useCache = false,
++                                       bool* noMemory = nullptr);
+       static bool FileExists(const std::string& file);
+       static bool DeleteFile(const std::string& file);
+       static bool CopyFile(const std::string& sourceFile, const std::string& targetFile);

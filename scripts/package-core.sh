@@ -33,13 +33,17 @@ CONTENT_ID="${CONTENT_ID:-IV0000-BREW99998_00-KODICORE00000000}"
 TITLE_ID="${TITLE_ID:-BREW99998}"
 TITLE="${TITLE:-KODI}"
 VERSION="${VERSION:-0.0.1}"
+# Release names may carry a pre-release suffix (0.1.3-alpha1), but the
+# console's param.sfo APP_VER/VERSION fields are Utf8 with maxsize 8.  Use
+# SFO_VERSION for the short form; the full VERSION still names the PKG.
+SFO_VERSION="${SFO_VERSION:-$VERSION}"
 CATEGORY="${CATEGORY:-gd}"
 
 # param.sfo stores APP_VER/VERSION as Utf8 with maxsize 8.  The SDK tool
 # prints an error but still returns 0 when the value does not fit, which
 # produces a package the console rejects as damaged.
-if (( ${#VERSION} > 8 )); then
-  echo "ERROR: VERSION must be at most 8 characters for param.sfo (got '${VERSION}')" >&2
+if (( ${#SFO_VERSION} > 8 )); then
+  echo "ERROR: SFO_VERSION must be at most 8 characters for param.sfo (got '${SFO_VERSION}')" >&2
   exit 2
 fi
 SYSTEM_VER="${SYSTEM_VER:-0}"
@@ -102,6 +106,18 @@ if [[ "${WITH_MEDIA:-1}" == "1" ]]; then
     fi
     echo "Python stdlib: $(du -sh "$STAGE/media/kodi/system/python/lib/python3.14" | cut -f1)"
   fi
+  # Slim packages drop the CPython test suite and developer-only modules.
+  # They are never imported by Kodi add-ons and each file/directory costs a
+  # 64 KiB PFS block in the fake PKG.
+  if [[ "${SLIM_PKG:-0}" == "1" ]]; then
+    PY_STDLIB="$STAGE/media/kodi/system/python/lib/python3.14"
+    if [[ -d "$PY_STDLIB" ]]; then
+      rm -rf "$PY_STDLIB/test" "$PY_STDLIB/ensurepip" "$PY_STDLIB/idlelib" \
+             "$PY_STDLIB/tkinter" "$PY_STDLIB/lib2to3" "$PY_STDLIB/pydoc_data" \
+             "$PY_STDLIB/turtledemo" "$PY_STDLIB/venv"
+      echo "Python stdlib trimmed (slim package)"
+    fi
+  fi
   # Trim heavy addon payloads that are not needed to boot into the GUI.
   # addon.xml stays so the mandatory manifest check keeps working; missing
   # content can be reinstalled from the boxed repository.xbmc.org (which is
@@ -122,6 +138,20 @@ if [[ "${WITH_MEDIA:-1}" == "1" ]]; then
       find "$dir" -mindepth 1 -type d -empty -delete 2>/dev/null || true
     done
     echo "Addons trimmed (addon.xml kept); reinstall from repository.xbmc.org"
+  fi
+  # Slim release: optional add-ons that the boxed repository can reinstall.
+  # Keep PVR, skin, metadata, game controllers and repository.xbmc.org.
+  if [[ "${SLIM_PKG:-0}" == "1" ]]; then
+    SLIM_LIST="webinterface.default resource.images.weathericons.default
+      service.xbmc.versioncheck audioencoder.kodi.builtin.wma
+      audioencoder.kodi.builtin.aac"
+    for addon in $SLIM_LIST; do
+      dir="$STAGE/media/kodi/addons/$addon"
+      [[ -d "$dir" ]] || continue
+      find "$dir" -type f ! -name addon.xml -delete 2>/dev/null || true
+      find "$dir" -mindepth 1 -type d -empty -delete 2>/dev/null || true
+    done
+    echo "Optional addons trimmed (slim package)"
   fi
 
   # Clear shader used by the glshim engine (sceGnm clear utility).
@@ -147,6 +177,12 @@ if [[ "${WITH_MEDIA:-1}" == "1" ]]; then
   mkdir -p "$STAGE/media/kodi/system/shaders/bin"
   cp -a "$ROOT_DIR/build/shaderbin/." "$STAGE/media/kodi/system/shaders/bin/"
   echo "Shader blobs: $(ls "$STAGE/media/kodi/system/shaders/bin" | wc -l)"
+  # Desktop GL shaders are not used on the PS4 (GLES); drop the sources but
+  # keep the GLES sources and the precompiled blobs.
+  if [[ "${SLIM_PKG:-0}" == "1" ]]; then
+    rm -rf "$STAGE/media/kodi/system/shaders/GL"
+    echo "Desktop GL shaders trimmed (slim package)"
+  fi
 fi
 
 # System helper files from the OpenOrbis samples.
@@ -173,7 +209,7 @@ copy_sample_file "sce_module/libSceFios2.prx" "$STAGE/sce_module/libSceFios2.prx
 SFO="$STAGE/sce_sys/param.sfo"
 "$TOOLS/PkgTool.Core" sfo_new "$SFO"
 "$TOOLS/PkgTool.Core" sfo_setentry "$SFO" APP_TYPE --type Integer --maxsize 4 --value 1
-"$TOOLS/PkgTool.Core" sfo_setentry "$SFO" APP_VER --type Utf8 --maxsize 8 --value "$VERSION"
+"$TOOLS/PkgTool.Core" sfo_setentry "$SFO" APP_VER --type Utf8 --maxsize 8 --value "$SFO_VERSION"
 # ATTRIBUTE bit 29 (0x20000000) is the "supports HDR" flag the PS4 system
 # reads from param.sfo.  Without it the console refuses to expose the
 # BT2020/PQ capability and HDR stays unavailable to the app.
@@ -184,13 +220,13 @@ SFO="$STAGE/sce_sys/param.sfo"
 "$TOOLS/PkgTool.Core" sfo_setentry "$SFO" SYSTEM_VER --type Integer --maxsize 4 --value "$SYSTEM_VER"
 "$TOOLS/PkgTool.Core" sfo_setentry "$SFO" TITLE --type Utf8 --maxsize 128 --value "$TITLE"
 "$TOOLS/PkgTool.Core" sfo_setentry "$SFO" TITLE_ID --type Utf8 --maxsize 12 --value "$TITLE_ID"
-"$TOOLS/PkgTool.Core" sfo_setentry "$SFO" VERSION --type Utf8 --maxsize 8 --value "$VERSION"
+"$TOOLS/PkgTool.Core" sfo_setentry "$SFO" VERSION --type Utf8 --maxsize 8 --value "$SFO_VERSION"
 
 # sfo_setentry returns 0 even when it rejects an oversized value.  Verify the
 # mandatory version fields before building the PKG.
-if ! "$TOOLS/PkgTool.Core" sfo_listentries "$SFO" | grep -q '^APP_VER ' ||
-   ! "$TOOLS/PkgTool.Core" sfo_listentries "$SFO" | grep -q '^VERSION '; then
-  echo "ERROR: param.sfo is missing APP_VER/VERSION (VERSION='${VERSION}')" >&2
+if ! "$TOOLS/PkgTool.Core" sfo_listentries "$SFO" | grep -q "^APP_VER .*${SFO_VERSION}" ||
+   ! "$TOOLS/PkgTool.Core" sfo_listentries "$SFO" | grep -q "^VERSION .*${SFO_VERSION}"; then
+  echo "ERROR: param.sfo does not contain APP_VER/VERSION='${SFO_VERSION}'" >&2
   exit 1
 fi
 

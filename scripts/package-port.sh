@@ -52,7 +52,9 @@ BUILD_DIR="$(cd "$BUILD_DIR" && pwd)"
 mkdir -p "$REPO_ROOT/build"
 
 log "1/4 applying and verifying port/ on src/kodi"
-"$REPO_ROOT/scripts/kodi-port.sh" apply
+apply_args=()
+[[ "${PORT_FORCE_APPLY:-0}" == "1" ]] && apply_args+=(--force)
+"$REPO_ROOT/scripts/kodi-port.sh" apply "${apply_args[@]}"
 "$REPO_ROOT/scripts/kodi-port.sh" verify
 
 log "2/4 building libglshim.a"
@@ -95,6 +97,7 @@ EBOOT="$REPO_ROOT/build/kodi-core-eboot.bin" \
 CORE_ELF="$REPO_ROOT/build/kodi-core.elf" \
 WITH_MEDIA=1 \
 VERSION="$VERSION" \
+SFO_VERSION="${SFO_VERSION:-$VERSION}" \
 KODI_BUILD="$BUILD_DIR" \
 PYTHON_LIB="${PYTHON_LIB:-${DEPS_PS4:-${HOME}/kodi-deps-ps4}/lib/python3.14}" \
 CONTENT_ID="$CONTENT_ID" \

@@ -43,10 +43,9 @@ __pycache__/
 /tools/gnm-engine/sce_sys/about/right.sprx
 /tools/gnm-engine/glshim/*.o
 /tools/gnm-engine/glshim/*.a
+/tools/gnm-engine/glshim/*.d
+/tools/gnm-engine/shared/src/**/*.d
 /tools/gnm-engine/glshim-test/glshim_test
 /tools/gnm-engine/glshim-test/glshim_test.oelf
 /tools/gnm-engine/glshim-test/*.o
 /tools/gnm-engine/glshim-test/*.a
-
-# Kodi source checkout (not vendored)
-/src/kodi/

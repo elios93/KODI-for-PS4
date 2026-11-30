@@ -437,6 +437,9 @@ if [[ $FORCE -eq 1 || ! -f "$DEPS_PS4/lib/libcrypto.a" ]]; then
   CC=clang \
   CFLAGS="--target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -nostdinc -isysroot $PS4SDK -isystem $PS4SDK/include -isystem $PS4SDK/include/c++/v1 -isystem $STAGE_SDK -isystem $clang_resource/include -D_BSD_SOURCE -D_XOPEN_SOURCE=700 -D_POSIX_C_SOURCE=200809L" \
   LDFLAGS="-nostdlib -fuse-ld=lld -pie -Wl,-m,elf_x86_64 -Wl,--script,$PS4SDK/link.x -Wl,--eh-frame-hdr -L$PS4SDK/lib -lc -lkernel -lc++" \
+  # Keep the x86-64 assembly: the Jaguar has AVX/AES-NI and those paths are
+  # fast.  The unsupported ADX/BMI2/AVX2 bits are cleared at runtime in
+  # CApplication::Initialize via OPENSSL_ia32cap_P[2], before PVR/TLS.
   perl ./Configure BSD-x86_64 --prefix="$DEPS_PS4" --openssldir="$DEPS_PS4/ssl" \
     no-shared no-tests no-legacy no-dso no-engine no-async \
     >"$work/openssl.log" 2>&1 || { tail -30 "$work/openssl.log"; die "OpenSSL configure failed"; }

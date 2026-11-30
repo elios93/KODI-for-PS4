@@ -19,7 +19,7 @@ log()  { printf '\033[1;36m[logs]\033[0m %s\n' "$*"; }
 ok()   { printf '\033[1;32m[ ok ]\033[0m %s\n' "$*"; }
 fail() { printf '\033[1;31m[fail]\033[0m %s\n' "$*" >&2; }
 
-if ! timeout 8 bash -c "cat < /dev/null > /dev/tcp/${CONSOLE}/${CONSOLE_PORT}" 2>/dev/null; then
+if ! timeout 8 bash -c 'cat < /dev/null > "/dev/tcp/$1/$2"' _ "$CONSOLE" "$CONSOLE_PORT" 2>/dev/null; then
   fail "la consola ${CONSOLE}:${CONSOLE_PORT} no responde"
   exit 1
 fi

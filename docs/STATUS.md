@@ -1,45 +1,66 @@
-# Project status
+# Kodi PS4 — public status
 
-**Version:** `0.1.2-alpha1`  
-**Kodi base:** 22.0 RC2 Piers (`d686683a55d50e576dd282f53fb2bf9914931b38`)  
-**Platform:** PlayStation 4, OpenOrbis toolchain, FreeBSD 9 userland
+**Updated:** 2026-11-30
+**Kodi base:** 22.0-RC2 Piers (`d686683a55d50e576dd282f53fb2bf9914931b38`)
+**Release candidate:** package `0.1.3` (`APP_VER` `0.1.3`), validated on
+console 2026-11-30. **Source snapshot:** `v0.1.3-alpha1` (ready to
+publish; code only).
+**Stable fallback:** `0.1.2b`
 
-## Validated on console
+## What works
 
-- Kodi core builds, links and boots; the Estuary GUI renders through the
-  GLES2/EGL shim over `sceGnm`/`sceVideoOut`.
-- DualShock 4 input, menus, text and the controller work.
-- Stereo PCM audio through `sceAudioOut`.
-- Hardware H.264 decode through Videodec2; 854x480 and 1080p streams
-  render through the same YUV2RGB image path at ~59.9 fps.
-- The SD/BT.601 live channel uses the base image shader, the source YUV
-  matrix and the 896-pixel packed FBO; the separate primaries-conversion
-  program is disabled.
-- A/V startup anchors the clock to the audio actually in flight.
-  `GENERAL_RESYNC` is about -30 ms and the initial ActiveAE error is in
-  the tens of milliseconds instead of the previous +941.9 ms.
-- Live playback uses audio-master clock feedback; the periodic ±1 s
-  resampler oscillation is removed.
-- Native `libSceHttp`/`libSceSsl` HTTP(S) transport for FFmpeg; Curl keeps
-  OpenSSL for M3U, EPG and add-on traffic.
-- `pvr.iptvsimple` 22.6.5 (PVR API 9.2.0) is packaged and usable.
-- Embedded CPython 3.14.6 with the standard library; Python add-ons and
-  services run.
-- 1080p/4K static calibration patterns for brightness, colour and
-  contrast; the image path measures within ±2 levels of the source.
+- Kodi core builds, links and starts on PS4 through the GNM/GLES shim.
+- Estuary GUI renders; text, menus, controller input and System Info work.
+- H.264 video through Videodec2 on the video plane; 1080p and SD/BT.601
+  paths are the validated ones.
+- Stereo PCM audio through `sceAudioOut` with audio-master clock feedback.
+- Native `libSceHttp`/`libSceSsl` transport for FFmpeg HTTP(S); curl keeps
+  OpenSSL for M3U, logos, EPG and add-ons.
+- `pvr.iptvsimple` 22.6.5 for M3U/HLS/TS and EPG.
+- Embedded CPython 3.14.6 for Python add-ons; the 2-byte `wchar_t` shim
+  set is fixed in package `0.1.3` (see `PS4-WCHAR-ABI.md`).
+- PS4 applications can be launched from Kodi through `LaunchPS4App`.
+
+## 0.1.3 focus
+
+Package `0.1.3` is the release candidate for the CPython 2-byte
+`wchar_t` ABI fix and the bytecode-cache workaround; the code-only
+GitHub snapshot is `v0.1.3-alpha1`. Previous development builds
+(`0.1.2af`–`0.1.2ah`) are diagnostic and must not be used as releases.
+The final package SHA-256 and validation result are recorded in
+`CHANGELOG.md`.
+
+## Runtime note
+
+The embedded interpreter starts with `PYTHONDONTWRITEBYTECODE=1`.
+CPython's `.pyc` writer can corrupt the heap on the Orbis allocator
+(`free`/`marshal`); disabling the cache avoids the crash. Add-ons
+recompile from source when imported. The root cause is still under
+investigation.
 
 ## Known limitations
 
-- Exact linear BT.601→BT.709 primaries conversion is still pending; the
-  current image uses the source YUV matrix.
-- Memory pressure (`flex`) under the full 395-channel workload is still
-  being reduced. Image/add-on guards are temporary safety nets.
-- 4K output and HDR10 are not enabled. HDR is only announced when the
-  display, the 10-bit swapchain and BT.2020/PQ metadata are all available;
-  otherwise Kodi tone-maps to SDR.
-- Full coverage of binary and Python add-ons is still in progress.
-- A rebuffer watchdog is implemented (flush plus start sync, 30 s
-  cooldown), but it has not yet been exercised with a deliberate live
-  stall.
-- The release series does not include the latest validated changes yet;
-  `0.1.2-alpha1` is built from the development series.
+- 720p live streams can still end in `PS4 live … flushing` on some
+  sources.
+- Audio can hit `PORT_FULL` after repeated channel changes.
+- The full binary add-on matrix (`inputstream.adaptive`, DRM/Widevine,
+  visualizations, screensavers) is not yet in the validation result.
+
+## Source layout
+
+This repository contains only the port: patch series, overlay, shim,
+translators, CPython shims, scripts and public documentation. Kodi
+source is not vendored or uploaded; clone the official upstream at the
+commit in `port/base.conf` and apply `port/`.
+
+## Privacy
+
+No telemetry, accounts or user identifiers. The package is generic and
+does not include user data, M3U/EPG lists, logos, provider URLs,
+credentials, console IP/MAC addresses or user paths. See `PRIVACY.md`.
+
+## Documentation
+
+- `RELEASE-0.1.3.md` — release notes and validation checklist.
+- `CHANGELOG.md` — package history.
+- `PS4-WCHAR-ABI.md` — 2-byte/4-byte `wchar_t` map and shim table.

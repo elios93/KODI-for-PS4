@@ -51,8 +51,8 @@ Out of scope:
 ## Privacy
 
 Follow `PRIVACY.md` and `CONTRIBUTING.md`. Never include personal data,
-prompts, tool traces, model names, session identifiers or other automated-tooling
-metadata in a report.
+credentials, console/network identifiers or session metadata in a
+report.
 
 ## Disclosure
 

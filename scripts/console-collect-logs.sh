@@ -6,7 +6,7 @@
 # sirve para diagnosticar:
 #   /data/kodi-ps4/         logs de las apps (init, render, core-canary, kodi.log)
 #   /data/Loader_Logs.txt   log del loader de PS4
-#   /data/sce_coredumps/    coredumps de las apps
+#   /data/sce_coredumps/    coredumps de las apps (y /user/data/sce_coredumps)
 #   listados de /user/data/pkg y /user/data/FPKGi/Downloads
 #
 # Se ignoran por defecto los ficheros enormes o cifrados que no aportan
@@ -24,7 +24,7 @@ CONSOLE_PORT="${CONSOLE_PORT:-2121}"
 FTP="ftp://${CONSOLE}:${CONSOLE_PORT}"
 DEST="${1:-$PWD/build/logs-$(date +%Y%m%d-%H%M%S)}"
 MAX_AGE="${2:-${MINUTOS:-180}}"
-MAX_SIZE="${MAX_SIZE:-2097152}"   # 2 MB
+MAX_SIZE="${MAX_SIZE:-33554432}"  # 32 MB: kodi.old.log con video-trace ronda 26 MB
 
 mkdir -p "$DEST"
 
@@ -33,7 +33,7 @@ ok()   { printf '\033[1;32m[ ok ]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[aviso]\033[0m %s\n' "$*"; }
 fail() { printf '\033[1;31m[fail]\033[0m %s\n' "$*" >&2; }
 
-if ! timeout 8 bash -c "cat < /dev/null > /dev/tcp/${CONSOLE}/${CONSOLE_PORT}" 2>/dev/null; then
+if ! timeout 8 bash -c 'cat < /dev/null > "/dev/tcp/$1/$2"' _ "$CONSOLE" "$CONSOLE_PORT" 2>/dev/null; then
   fail "la consola ${CONSOLE}:${CONSOLE_PORT} no responde"
   exit 1
 fi
@@ -48,13 +48,18 @@ age_minutes() {
   done
   [[ $mi -eq 0 ]] && return 99999
   if [[ -n "$year" && "$year" =~ ^[0-9]{4}$ ]]; then
-    mtime=$(date -d "${year}-$(printf '%02d' $mi)-$(printf '%02d' "$day") 00:00" +%s 2>/dev/null) || return 99999
+    # El LIST del FTP de GoldHEN da la fecha con año incluso para los
+    # ficheros de hoy, sin hora. Usar el final del día evita descartar
+    # los logs recientes por asumir las 00:00.
+    mtime=$(date -d "${year}-$(printf '%02d' $mi)-$(printf '%02d' "$day") 23:59" +%s 2>/dev/null) || return 99999
   else
     local hh="${year}"
     [[ "$hh" =~ ^[0-9]{1,2}$ ]] || return 99999
     mtime=$(date -d "$(printf '%04d-%02d-%02d %02d:00' "$(date +%Y)" "$mi" "$day" "$hh")" +%s 2>/dev/null) || return 99999
   fi
-  echo $(( ( $(date +%s) - mtime ) / 60 ))
+  local age=$(( ( $(date +%s) - mtime ) / 60 ))
+  (( age < 0 )) && age=0
+  echo "$age"
 }
 
 fetch_file() {
@@ -80,6 +85,12 @@ fetch_dir() {
     [[ -z "${name:-}" ]] && continue
     [[ "$name" == "." || "$name" == ".." ]] && continue
     local sub="${remote%/}/${name}"
+    # Add-on trees and image caches are never diagnostic (thousands of
+    # files); skip them even with MAX_AGE=0 so a full collection stays
+    # bounded and does not compete with playback.
+    if [[ "$sub" =~ /\.kodi/addons|/\.kodi/userdata/(Thumbnails|AddonData)|/\.kodi/temp/archive_cache ]]; then
+      continue
+    fi
     if [[ "$rest" =~ ^[0-9]{4}$ ]]; then year="$rest"; hour=""; else hour="$rest"; year=""; fi
     if [[ "$size" -gt "$MAX_SIZE" ]]; then
       warn "se salta ${sub} (${size} bytes, demasiado grande o cifrado)"
@@ -109,7 +120,10 @@ fetch_file "/data/kodi-ps4/.kodi/temp/kodi.log" "$DEST/kodi-ps4/.kodi/temp/kodi.
 fetch_file "/data/Loader_Logs.txt" "$DEST/Loader_Logs.txt"
 
 # --- coredumps (solo los recientes) --------------------------------------
+# Orbis guarda los coredumps reales bajo /user/data; /data puede estar
+# vacío o ser otro montaje. Se consultan ambos.
 fetch_dir "/data/sce_coredumps" "$DEST/coredumps"
+fetch_dir "/user/data/sce_coredumps" "$DEST/coredumps"
 
 # --- listados de paquetes ------------------------------------------------
 curl -s --max-time 30 "${FTP}/user/data/pkg/" > "$DEST/pkg-list.txt" 2>/dev/null

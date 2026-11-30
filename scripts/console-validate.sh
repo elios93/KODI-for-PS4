@@ -36,7 +36,7 @@ count_coredumps() {
 }
 
 console_reachable() {
-  timeout 5 bash -c "cat < /dev/null > /dev/tcp/${CONSOLE}/${CONSOLE_PORT}" 2>/dev/null
+  timeout 5 bash -c 'cat < /dev/null > "/dev/tcp/$1/$2"' _ "$CONSOLE" "$CONSOLE_PORT" 2>/dev/null
 }
 
 upload() {

@@ -21,9 +21,22 @@ JOBS="${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
 # SWIG_EXECUTABLE is ignored when CMake reconfigures.  Put the host SWIG
 # built by setup-swig.sh on PATH; ensure-build-deps.sh keeps the /tmp
 # symlink alive after a reboot.
-SWIG_BIN="${SWIG_PREFIX:-/tmp/kodi-ps4/swig-install}/bin"
+SWIG_PREFIX="${SWIG_PREFIX:-/tmp/kodi-ps4/swig-install}"
+SWIG_BIN="$SWIG_PREFIX/bin"
 if [[ -d "$SWIG_BIN" ]]; then
   export PATH="$SWIG_BIN:$PATH"
+fi
+# The SWIG binary keeps the configure-time prefix in its compiled-in
+# SWIG_LIB path; if the tree was copied from /tmp/opencode, that path no
+# longer exists and the Python binding fails with "Unable to open
+# 'swigcompat.swg'".  Point SWIG at the installed library files.
+if [[ -z "${SWIG_LIB:-}" ]]; then
+  for swig_dir in "$SWIG_PREFIX"/share/swig/*; do
+    if [[ -f "$swig_dir/swigcompat.swg" ]]; then
+      export SWIG_LIB="$swig_dir"
+      break
+    fi
+  done
 fi
 
 log() { printf '\033[1;36m[build]\033[0m %s\n' "$*"; }

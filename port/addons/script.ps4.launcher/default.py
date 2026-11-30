@@ -1,5 +1,6 @@
 import json
 import os
+import re
 
 import xbmc
 import xbmcaddon
@@ -8,6 +9,7 @@ import xbmcvfs
 
 ADDON = xbmcaddon.Addon()
 APPS_JSON = "special://userdata/ps4-apps.json"
+TITLE_ID_RE = re.compile(r"[A-Z0-9]{9}\Z")
 
 
 def load_json_apps():
@@ -23,7 +25,7 @@ def load_json_apps():
         if not isinstance(entry, dict):
             continue
         title_id = str(entry.get("title_id", "")).strip().upper()
-        if len(title_id) != 9 or not title_id.isalnum():
+        if not TITLE_ID_RE.fullmatch(title_id):
             continue
         name = str(entry.get("name", title_id)).strip() or title_id
         apps.append((name, title_id))
@@ -38,8 +40,9 @@ def scan_installed_apps():
         return apps
 
     for name in sorted(names):
-        if len(name) == 9 and name.isalnum():
-            apps.append((name, name.upper()))
+        title_id = name.upper()
+        if TITLE_ID_RE.fullmatch(title_id):
+            apps.append((name, title_id))
     return apps
 
 
