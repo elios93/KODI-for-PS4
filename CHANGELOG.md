@@ -27,7 +27,8 @@ tagged separately (`v0.1.3-alpha1`).
 - The PVR EPG cache uses bounded gzip/xz decoding, atomic cache
   replacement and a conservative flexible-memory budget.
 - Validation: Python probe twice, `script.logviewer` twice, Weather and
-  PVR/IPTV (370 channels, guide) completed without a new crash.
+  PVR/IPTV (large channel workload, guide) completed without a new
+  crash.
 - Package: `kodi-ps4-0.1.3.pkg`,
   SHA-256 `0fd3880a364b2c89db54b69e08ae47d22243e6cd5d2b31b698fabec94b4cd8c8`,
   615,317,504 bytes.

@@ -115,8 +115,8 @@ fallback when they need the affected paths.
 - [x] `script.logviewer` twice: both reach `get_content` and
       `window setText`; no crash.
 - [x] Weather: `MyWeather.xml` loads and the window responds.
-- [x] PVR/IPTV: 370 channels, `PVR Manager: Started`, `MyPVRGuide.xml`
-      loads.
+- [x] PVR/IPTV: a large channel workload loads, `PVR Manager: Started`
+      and `MyPVRGuide.xml` opens.
 - [x] `crash.log` has no new entries after the 14:12:40 baseline;
       `JSONRPC.Ping` responds.
 - [x] `pkg_validate` and `privacy-check.sh` pass.
