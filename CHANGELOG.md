@@ -52,6 +52,8 @@ coredump/SIGSYS); el paquete alpha queda pendiente de instalar.
   `72ae71a71c6a6833e13dc2ca213381cf5ddac7269e82522b105ab8327036dddc`.
 - Sin PVR estático, sin FBNeo/FB Alpha; Kodi resuelve sus add-ons.
 - Cierre limpio: `PS4RUNTIME stop` + `Exiting`, `crash.log` 0 B.
+- GitHub: rama `release/0.1.4-alpha-1`, tag `v0.1.4-alpha-1`, solo
+  código; documentación pública en inglés y sin datos de consola.
 
 ## [Unreleased] — 2026-12-03 — runtime owners, PVR y evidencia
 
