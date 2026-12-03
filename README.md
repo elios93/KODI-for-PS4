@@ -4,8 +4,10 @@ A source-only port of **Kodi 22.0 RC2 Piers** to the PlayStation 4,
 built with the OpenOrbis toolchain and a small GLES2/EGL translator on
 top of **sceGnm + sceVideoOut** (no Piglet/OpenGL).
 
-The current line is **`0.1.4-alpha-1`** (binary `APP_VER` `0.1.4a1`).
-The published release remains **`0.1.3`**.
+The current source release is **`0.1.4-alpha-1`** (binary `APP_VER`
+`0.1.4a1`), published as tag `v0.1.4-alpha-1`. The latest
+console-validated binary package is **`0.1.3`**; the alpha binary uses
+the same validated runtime code and is pending its own console install.
 
 This repository contains **only the port**: patch series, overlay,
 translators, platform glue, build scripts and public documentation.
@@ -39,18 +41,22 @@ working tree.
 
 | Item | Value |
 |---|---|
-| Source line | `0.1.4-alpha-1` |
+| Source release | `0.1.4-alpha-1` (tag `v0.1.4-alpha-1`) |
 | Binary `APP_VER` | `0.1.4a1` |
-| Published release | `0.1.3` (`APP_VER` `0.1.3`) |
+| Latest validated binary | `0.1.3` (`APP_VER` `0.1.3`) |
+| Candidate binary | `0.1.4-alpha-1` (same runtime as `0.1.3bd`) |
 | Kodi base | 22.0 RC2 Piers (`d686683a55d5`) |
 | Runtime mode | runtime-only: no static PVR, no FBNeo/FB Alpha |
 | Build | 0 errors / 0 warnings, `pkg_validate` PASS |
 | Runtime code | console-validated as `0.1.3bd` |
 
-The current alpha uses the same runtime code that was tested on a PS4:
-boot, memory owners, thread stacks, log rotation and clean shutdown.
-The binary package is distributed separately; this repository does not
-contain PKGs, logs, sessions or console captures.
+The `0.1.4-alpha-1` source release is published. Its runtime code is the
+same one validated on a PS4 as `0.1.3bd`: boot, memory owners, thread
+stacks, log rotation and clean shutdown. The alpha binary builds with
+0 errors / 0 warnings and passes `pkg_validate`, but it has not been
+installed on console yet, so `0.1.3` remains the latest validated
+binary package. Binary packages are distributed separately; this
+repository contains no PKGs, logs, sessions or console captures.
 
 ## Features
 
@@ -142,17 +148,21 @@ coredumps.
 Kodi resolves and manages its add-ons. The port provides the host:
 
 - Orbis ABI and C/C++ compatibility;
-- generic module/PRX loader;
-- add-on instance lifecycle and isolation;
 - memory owners and quotas;
 - threading, TLS and POSIX translation;
-- Python runtime and `wchar_t` shims.
+- Python runtime and `wchar_t` shims;
+- module/PRX loading and add-on lifecycle (in progress).
+
+The generic PRX/SPRX loader and the multi-instance add-on state machine
+are the next runtime milestone. Until they are complete, binary add-ons
+that require a dedicated loader may still depend on a specific path; the
+goal is to load the modules Kodi resolves without per-add-on patches.
 
 Binary and Python add-ons are contract loads. If an add-on fails, the
 fix belongs in the host/runtime: loader, ABI, memory, threads or POSIX
 semantics. The port does not patch individual add-ons or emulators.
 
-`pvr.iptvsimple`, a 395-channel playlist, EPG, artwork or a repository
+`pvr.iptvsimple`, a large IPTV playlist, EPG, artwork or a repository
 are validation loads, not packaged content. The runtime-only package
 does not link a static PVR add-on; install PVR clients through Kodi's
 add-on manager.

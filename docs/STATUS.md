@@ -2,8 +2,8 @@
 
 **Updated:** 2026-12-03
 **Kodi base:** 22.0-RC2 Piers (`d686683a55d50e576dd282f53fb2bf9914931b38`)
-**Release:** package `0.1.3` (`APP_VER` `0.1.3`), validated on console.
-**Source snapshot:** `v0.1.4-alpha-1` (code only).
+**Latest validated binary:** package `0.1.3` (`APP_VER` `0.1.3`), validated on console.
+**Source release:** `v0.1.4-alpha-1` (tag, code only).
 **Current runtime:** `0.1.4-alpha-1` (`APP_VER` `0.1.4a1`,
 runtime-only). Its runtime code is the console-validated `0.1.3bd`.
 **Fallbacks:** `0.1.3ay` (runtime), `0.1.3b` (vanilla release).
@@ -53,6 +53,8 @@ through the package channel, not this repository.
 - Audio can hit `PORT_FULL` after repeated channel changes.
 - The full binary add-on matrix (`inputstream.adaptive`, DRM/Widevine,
   visualizations, screensavers) is not yet validated.
+- Generic PRX/SPRX loading and the multi-instance add-on lifecycle are
+  still in progress.
 - HDR is announced only with a compatible display, a 10-bit swapchain
   and BT.2020/PQ metadata; otherwise the output is tone-mapped to SDR.
 
