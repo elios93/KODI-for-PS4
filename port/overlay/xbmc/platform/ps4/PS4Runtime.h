@@ -37,6 +37,13 @@ void PS4RuntimeAddonEvent(const char* addonId, const char* event);
 void PS4RuntimeOwnerDump(const char* reason);
 bool PS4RuntimeReclaim(const char* reason);
 
+/* RT-05: generic PRX/SPRX module host.  The handle is opaque; loading the
+ * same path is reference-counted, and resolve/unload reject unknown handles.
+ * This is the platform loader used by SoLoader/DllDynamic for binary add-ons. */
+bool PS4ModuleLoad(const char* path, void** handle);
+bool PS4ModuleResolve(void* handle, const char* symbol, void** address);
+void PS4ModuleUnload(void* handle);
+
 /* F2.3: owner context.  Add-on create/instance/destroy and Python execution
  * push their ID on a per-thread stack; PS4RamHeap stores the owner index in
  * each arena block and accounts bytes to that owner even when the block is

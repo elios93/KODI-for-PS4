@@ -2,10 +2,13 @@
 
 **Updated:** 2026-12-03
 **Kodi base:** 22.0-RC2 Piers (`d686683a55d50e576dd282f53fb2bf9914931b38`)
-**Latest validated binary:** package `0.1.3` (`APP_VER` `0.1.3`), validated on console.
-**Source release:** `v0.1.4-alpha-1` (tag, code only).
-**Current runtime:** `0.1.4-alpha-1` (`APP_VER` `0.1.4a1`,
-runtime-only). Its runtime code is the console-validated `0.1.3bd`.
+**Official runtime environment:** `0.1.4a` (`APP_VER` `0.1.4a`, runtime-only).
+**Source release:** `v0.1.4a` (tag, code only).
+**Latest validated binary:** package `0.1.4a` (`APP_VER` `0.1.4a`), validated on console 2026-12-03.
+**Previous validated binary:** package `0.1.3` (`APP_VER` `0.1.3`), validated 2026-11-30.
+**Runtime code:** console-validated as `0.1.3bd`.
+**Diagnostics:** `0.1.4b` / `0.1.4c` (test probes, not releases).
+**Version order:** `0.1.4a` (official) → `0.1.4b`/`0.1.4c` (diagnostics) → `0.1.4d` (planned). Dates do not override the version order.
 **Fallbacks:** `0.1.3ay` (runtime), `0.1.3b` (vanilla release).
 
 ## What works
@@ -32,9 +35,11 @@ credentials, console addresses or user paths.
 
 ## Runtime line
 
-`0.1.4-alpha-1` is the first runtime-only release line: no static PVR
+`0.1.4a` is the first official runtime-only release line: no static PVR
 add-on, no FBNeo/FB Alpha, no per-add-on patch. The build has **0 errors
-and 0 warnings**. The same runtime code was validated on console:
+and 0 warnings**; the `0.1.4a` binary is validated on console 2026-12-03
+(boot PASS, clean Quit, `crash.log` 0 B, no coredump/SIGSYS). The same
+runtime code was validated on console:
 
 - boot and runtime conformance pass;
 - owner accounting and quotas are present;

@@ -10,18 +10,20 @@ same RC2 base.
 > source-only GitHub snapshot is tagged separately (`v0.1.3-alpha1`).
 > Development builds add a letter suffix (`0.1.2a` … `0.1.2z`, then
 > `0.1.2.aa` …). Diagnostic packages such as `0.1.2af`–`0.1.2ah` are
-> validation builds, not releases. The current runtime is **`0.1.3ay`**
+> validation builds, not releases. The official runtime is **`0.1.4a`**; the validated fallback is **`0.1.3ay`**
 > (installed; owner quotas, crash-evidence fallback, PVR lock-order fix,
 > shutdown logging guard, startup rotation and the TTY shutdown fix; the
 > 10-cycle soak **fails** at the 4th enable, PVR-04). **`0.1.3az`** was
 > the diagnostic timestamps/SIGSYS cut; it is not a baseline and is no
-> longer distributed. **`0.1.4-alpha-1`** (APP_VER `0.1.4a1`) is the
-> runtime-only release line (no static PVR, no FBNeo/FB Alpha;
-> `dist/kodi-ps4-0.1.4-alpha-1.pkg`, 386.596.864 B, SHA-256
-> `72ae71a71c6a6833e13dc2ca213381cf5ddac7269e82522b105ab8327036dddc`,
+> longer distributed. **`0.1.4a`** (APP_VER `0.1.4a`) is the
+> official runtime-only release line (no static PVR, no FBNeo/FB Alpha;
+> `dist/kodi-ps4-0.1.4a.pkg`, 386.662.400 B, SHA-256
+> `d48474c70f41563c786e42668866a49eb60b80a7e12f1db910df479a5feab093`,
 > 0 errors / 0 warnings, `pkg_validate` PASS); its runtime code is the
 > console-validated `0.1.3bd` (boot PASS, clean quit without
-> coredump/SIGSYS). `0.1.3at`
+> coredump/SIGSYS). The `0.1.4a` binary is validated on console
+> 2026-12-03: boot PASS, clean Quit, `crash.log` 0 B, no coredump/SIGSYS;
+> `0.1.4b`/`0.1.4c` are diagnostics. `0.1.3at`
 > introduced owner quotas and slim
 > packaging, `0.1.3au` added the crash-evidence fallback and quota
 > validation, and `0.1.3av` was the first PVR-fix cut, superseded by
@@ -39,7 +41,31 @@ Legend: ✅ validated on console · 🟡 built/uploaded, pending validation ·
 > específicos en el alcance activo; las entradas históricas se conservan
 > solo como evidencia técnica del lifecycle de add-ons.
 
-## [0.1.4-alpha-1] — 2026-12-03 — runtime-only limpio
+## Version order (2026-12-03)
+
+`0.1.4a` (official) → `0.1.4b`/`0.1.4c` (diagnostics) → `0.1.4d`
+(planned RT-06). The official `a` was rebuilt clean after `b`/`c`, so its
+mtime is newer; the version order is authoritative. `0.1.4-alpha-1` is a
+historical pre-release; `0.1.4d1`/`d2` are invalid labels, not releases.
+
+## [0.1.4a] — 2026-12-03 — runtime environment official
+
+**APP_VER:** `0.1.4a`. **Estado:** official runtime-only release;
+0 errors / 0 warnings; `pkg_validate` PASS. Runtime code
+console-validated as `0.1.3bd`; the `0.1.4a` binary is validated on
+console 2026-12-03 (boot PASS, clean Quit, `crash.log` 0 B, no
+coredump/SIGSYS).
+
+- PKG: `dist/kodi-ps4-0.1.4a.pkg`, 386.662.400 B, SHA-256
+  `d48474c70f41563c786e42668866a49eb60b80a7e12f1db910df479a5feab093`.
+- RT-05: generic PRX/SPRX loader (`PS4ModuleHost` + `SoLoader`);
+  PRX load/dlsym/call/unload and add-on ABI with 100 instance cycles
+  validated in diagnostic builds.
+- Diagnostics `0.1.4b` / `0.1.4c` are test probes, not releases.
+- Source tag: `v0.1.4a` (official); `v0.1.4-alpha-1` is the previous
+  pre-release snapshot.
+
+## [0.1.4-alpha-1] — 2026-12-03 — pre-release (superseded by 0.1.4a)
 
 **APP_VER:** `0.1.4a1` (el nombre largo `0.1.4-alpha-1` no cabe en
 `param.sfo`). **Código:** misma base que `0.1.3bd`, con la salida limpia
@@ -48,7 +74,7 @@ por `sceSystemServiceLoadExec("exit")`.
 El código es el `0.1.3bd` validado en consola (arranque y cierre sin
 coredump/SIGSYS); el paquete alpha queda pendiente de instalar.
 
-- PKG: `dist/kodi-ps4-0.1.4-alpha-1.pkg`, 386.596.864 B, SHA-256
+- PKG: `dist/archive/kodi-ps4-0.1.4-alpha-1.pkg`, 386.596.864 B, SHA-256
   `72ae71a71c6a6833e13dc2ca213381cf5ddac7269e82522b105ab8327036dddc`.
 - Sin PVR estático, sin FBNeo/FB Alpha; Kodi resuelve sus add-ons.
 - Cierre limpio: `PS4RUNTIME stop` + `Exiting`, `crash.log` 0 B.

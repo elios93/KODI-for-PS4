@@ -27,12 +27,17 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <mutex>
+#include <string>
 
 #include <fcntl.h>
 #include <pthread.h>
 #include <unistd.h>
 
 #if defined(__ORBIS__)
+#include <orbis/libkernel.h>
+
 extern "C" void PS4CryptoSetDirectAllocator();
 #endif
 
@@ -41,6 +46,17 @@ namespace
 
 std::atomic<bool> g_started{false};
 std::atomic<bool> g_shuttingDown{false};
+
+struct PS4ModuleEntry
+{
+  uint32_t handle{0};
+  std::string path;
+  int refs{0};
+  bool loaded{false};
+};
+
+std::mutex g_moduleMutex;
+std::map<std::string, PS4ModuleEntry> g_modules;
 
 /* Lifecycle owner registry: one entry per add-on ID.  It records create,
  * instance, destroy and memory transitions so the runtime can detect
@@ -232,6 +248,110 @@ bool PS4RuntimeShuttingDown()
 bool PS4RuntimeStarted()
 {
   return g_started.load(std::memory_order_relaxed);
+}
+
+bool PS4ModuleLoad(const char* path, void** handle)
+{
+  if (path == nullptr || path[0] == '\0' || handle == nullptr)
+    return false;
+  *handle = nullptr;
+
+  std::lock_guard<std::mutex> lock(g_moduleMutex);
+  const auto existing = g_modules.find(path);
+  if (existing != g_modules.end() && existing->second.loaded)
+  {
+    existing->second.refs++;
+    *handle = reinterpret_cast<void*>(static_cast<uintptr_t>(existing->second.handle));
+    CLog::Log(LOGDEBUG, "PS4MODULE reuse path={} refs={}", existing->second.path,
+              existing->second.refs);
+    return true;
+  }
+
+#if defined(__ORBIS__)
+  const uint32_t raw = sceKernelLoadStartModule(path, 0, nullptr, 0, nullptr, nullptr);
+  if (static_cast<int32_t>(raw) < 0)
+  {
+    CLog::Log(LOGERROR, "PS4MODULE load failed path={} rc=0x{:08x}", path, raw);
+    return false;
+  }
+
+  PS4ModuleEntry entry;
+  entry.handle = raw;
+  entry.path = path;
+  entry.refs = 1;
+  entry.loaded = true;
+  g_modules[path] = entry;
+  *handle = reinterpret_cast<void*>(static_cast<uintptr_t>(raw));
+  CLog::Log(LOGINFO, "PS4MODULE loaded path={} handle={}", path, static_cast<int32_t>(raw));
+  return true;
+#else
+  CLog::Log(LOGERROR, "PS4MODULE load unsupported path={}", path);
+  return false;
+#endif
+}
+
+bool PS4ModuleResolve(void* handle, const char* symbol, void** address)
+{
+  if (handle == nullptr || symbol == nullptr || symbol[0] == '\0' || address == nullptr)
+    return false;
+  *address = nullptr;
+  const uint32_t raw = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(handle));
+
+  std::lock_guard<std::mutex> lock(g_moduleMutex);
+  for (auto& item : g_modules)
+  {
+    if (item.second.handle != raw || !item.second.loaded)
+      continue;
+#if defined(__ORBIS__)
+    void* resolved = nullptr;
+    const int32_t rc = sceKernelDlsym(static_cast<int32_t>(raw), symbol, &resolved);
+    if (rc != 0 || resolved == nullptr)
+    {
+      CLog::Log(LOGERROR, "PS4MODULE resolve failed path={} symbol={} rc=0x{:08x}",
+                item.second.path, symbol, static_cast<uint32_t>(rc));
+      return false;
+    }
+    *address = resolved;
+    return true;
+#else
+    return false;
+#endif
+  }
+
+  CLog::Log(LOGERROR, "PS4MODULE resolve unknown handle=0x{:08x} symbol={}", raw, symbol);
+  return false;
+}
+
+void PS4ModuleUnload(void* handle)
+{
+  if (handle == nullptr)
+    return;
+  const uint32_t raw = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(handle));
+
+  std::lock_guard<std::mutex> lock(g_moduleMutex);
+  for (auto item = g_modules.begin(); item != g_modules.end(); ++item)
+  {
+    if (item->second.handle != raw)
+      continue;
+    if (item->second.refs > 1)
+    {
+      item->second.refs--;
+      CLog::Log(LOGDEBUG, "PS4MODULE release path={} refs={}", item->second.path, item->second.refs);
+      return;
+    }
+#if defined(__ORBIS__)
+    const int32_t rc = sceKernelStopUnloadModule(static_cast<OrbisKernelModule>(raw), 0, nullptr, 0,
+                                                 nullptr, nullptr);
+    if (rc != 0)
+      CLog::Log(LOGERROR, "PS4MODULE unload failed path={} rc=0x{:08x}", item->second.path,
+                static_cast<uint32_t>(rc));
+    else
+      CLog::Log(LOGINFO, "PS4MODULE unloaded path={}", item->second.path);
+#endif
+    g_modules.erase(item);
+    return;
+  }
+  CLog::Log(LOGERROR, "PS4MODULE unload unknown handle=0x{:08x}", raw);
 }
 
 void PS4RuntimeLogProfile()

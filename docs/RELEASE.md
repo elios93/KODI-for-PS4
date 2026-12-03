@@ -2,17 +2,34 @@
 
 **Updated:** 2026-12-03
 
-The source version is stored in `VERSION` (for example
-`0.1.4-alpha-1`). The PS4 `APP_VER`/`VERSION` in `param.sfo` is limited
-to 7 characters, so a long source label uses a short binary label:
+The source version is stored in `VERSION`. `0.1.4a` is the official
+runtime environment release; the PS4 `APP_VER`/`VERSION` in `param.sfo`
+uses the same short label. `0.1.4b`, `0.1.4c`, … are diagnostic builds
+and are not published as releases.
 
 | Source release | Binary `APP_VER` | Tag |
 |---|---|---|
-| `0.1.4-alpha-1` | `0.1.4a1` | `v0.1.4-alpha-1` |
+| `0.1.4a` | `0.1.4a` | `v0.1.4a` |
 
 The GitHub release contains **only port code**. Never attach PKGs,
 binaries, logs, databases, playlists, artwork, console captures or user
 data.
+
+## Version order
+
+| Version | Role | Build |
+|---|---|---|
+| `0.1.4a` | Official runtime environment | 2026-12-03 18:19 |
+| `0.1.4b` | Diagnostic: PRX/SPRX + SoLoader | 2026-12-03 17:55 |
+| `0.1.4c` | Diagnostic: add-on ABI + 100 cycles | 2026-12-03 18:02 |
+| `0.1.4d` | Diagnostic: RT-06 (planned) | — |
+
+The version order is authoritative: `a` < `b` < `c` < `d`. The official
+`a` was rebuilt clean **after** `b`/`c`, so its file date is newer; that
+does not make it a later version. `0.1.4-alpha-1` is a historical
+pre-release; `0.1.4d1`/`d2` were invalid labels and are not part of the
+sequence. The installed `c` is a diagnostic: delete it before installing
+the official `a`.
 
 ## 1. Prepare
 

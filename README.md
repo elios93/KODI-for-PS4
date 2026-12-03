@@ -4,10 +4,11 @@ A source-only port of **Kodi 22.0 RC2 Piers** to the PlayStation 4,
 built with the OpenOrbis toolchain and a small GLES2/EGL translator on
 top of **sceGnm + sceVideoOut** (no Piglet/OpenGL).
 
-The current source release is **`0.1.4-alpha-1`** (binary `APP_VER`
-`0.1.4a1`), published as tag `v0.1.4-alpha-1`. The latest
-console-validated binary package is **`0.1.3`**; the alpha binary uses
-the same validated runtime code and is pending its own console install.
+The Kodi PS4 **runtime environment is official**. The current runtime
+release is **`0.1.4a`** (binary `APP_VER` `0.1.4a`), published as tag
+`v0.1.4a`. The latest console-validated binary package is **`0.1.4a`**; the
+previous validated release is **`0.1.3`**. Diagnostic builds `0.1.4b`,
+`0.1.4c`, … are test probes, not releases.
 
 This repository contains **only the port**: patch series, overlay,
 translators, platform glue, build scripts and public documentation.
@@ -41,22 +42,26 @@ working tree.
 
 | Item | Value |
 |---|---|
-| Source release | `0.1.4-alpha-1` (tag `v0.1.4-alpha-1`) |
-| Binary `APP_VER` | `0.1.4a1` |
-| Latest validated binary | `0.1.3` (`APP_VER` `0.1.3`) |
-| Candidate binary | `0.1.4-alpha-1` (same runtime as `0.1.3bd`) |
+| Official runtime | `0.1.4a` |
+| Source release | `0.1.4a` (tag `v0.1.4a`) |
+| Binary `APP_VER` | `0.1.4a` |
+| Latest validated binary | `0.1.4a` (`APP_VER` `0.1.4a`) |
+| Previous validated binary | `0.1.3` (`APP_VER` `0.1.3`) |
 | Kodi base | 22.0 RC2 Piers (`d686683a55d5`) |
 | Runtime mode | runtime-only: no static PVR, no FBNeo/FB Alpha |
 | Build | 0 errors / 0 warnings, `pkg_validate` PASS |
 | Runtime code | console-validated as `0.1.3bd` |
 
-The `0.1.4-alpha-1` source release is published. Its runtime code is the
-same one validated on a PS4 as `0.1.3bd`: boot, memory owners, thread
-stacks, log rotation and clean shutdown. The alpha binary builds with
-0 errors / 0 warnings and passes `pkg_validate`, but it has not been
-installed on console yet, so `0.1.3` remains the latest validated
-binary package. Binary packages are distributed separately; this
-repository contains no PKGs, logs, sessions or console captures.
+The runtime environment is official. `0.1.4a` is the first official
+runtime-only release line; its runtime code is the same one validated on
+a PS4 as `0.1.3bd`: boot, memory owners, thread stacks, log rotation and
+clean shutdown. The `0.1.4a` binary builds with 0 errors / 0 warnings, passes
+`pkg_validate` and is validated on console 2026-12-03: boot PASS, clean
+Quit (`Application stopped`, `PS4RUNTIME stop`, `Exiting`), `crash.log`
+0 B and no coredump/SIGSYS. Diagnostic builds (`0.1.4b`, `0.1.4c`, …)
+are test probes. Binary packages are distributed
+separately; this repository contains no PKGs, logs, sessions or console
+captures.
 
 ## Features
 
@@ -242,11 +247,11 @@ Third-party components under `tools/` keep their own licenses.
 
 ## FAQ
 
-### Why is the binary version `0.1.4a1` and the source `0.1.4-alpha-1`?
+### Why does the runtime use `0.1.4a`, `0.1.4b`, …?
 
-The PS4 `APP_VER`/`VERSION` field in `param.sfo` is limited to 7
-characters. The source/tag label can be longer; the binary uses
-`0.1.4a1` and the release tag is `v0.1.4-alpha-1`.
+`0.1.4a` is the first official runtime-only release and the official
+source tag is `v0.1.4a`. `0.1.4b`, `0.1.4c`, … are diagnostic builds and
+are not published as releases.
 
 ### Where is the PKG?
 
