@@ -24,3 +24,13 @@ void PS4MemCanaryLog(const char* tag);
  * while fullscreen video plays; the H.264 decoder then cannot allocate its
  * frame buffers.  This is a pressure-only path (flex < 192 MB). */
 void PS4MemoryReleaseForPlayback();
+
+/* Release inactive windows, textures and channel-logo images before an
+ * add-on install.  Called on the GUI thread, where those resources can be
+ * unloaded safely; the install job itself runs on a worker thread. */
+void PS4MemoryReleaseForAddonInstall();
+
+/* Free skin XML, controls, textures and PVR logo caches for windows that
+ * are not active.  Safe on the GUI thread; used by the periodic memory
+ * guard and before an add-on install. */
+void PS4MemoryReleaseInactiveWindows(bool cleanupPvrImages = false);

@@ -1,8 +1,32 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index d5541cd4c0..0a95d25949 100644
+index d5541cd4c0..c6230cbdcd 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -529,6 +529,17 @@ whole_archive(_MAIN_LIBRARIES ${core_DEPENDS})
+@@ -98,6 +98,9 @@ core_find_versions()
+ if(CORE_PLATFORM_NAME STREQUAL "ps4")
+   # Marks the port for the code that is specific to the PS4.
+   add_definitions(-DTARGET_PS4)
++  # Route large C allocations (FFmpeg, curl, game cores) to the direct heap.
++  add_link_options(-Wl,--wrap=malloc -Wl,--wrap=free -Wl,--wrap=realloc
++                   -Wl,--wrap=calloc)
+   add_library(${APP_NAME_LC}::OpenGLES INTERFACE IMPORTED)
+   set_target_properties(${APP_NAME_LC}::OpenGLES PROPERTIES
+                                                 INTERFACE_INCLUDE_DIRECTORIES "${PS4SDK}/include"
+@@ -509,6 +512,13 @@ if(NOT CORE_SYSTEM_NAME STREQUAL android)
+   # The compiler driver adds libraries that the target does not use, the
+   # linker would record them in DT_NEEDED even when they are not needed.
+   target_link_options(${APP_NAME_LC} PRIVATE -Wl,--as-needed)
++  # Third-party pkg-config metadata (libass) carries -pthread.  On PS4 the
++  # thread shim lives in libc and the clang driver reports the flag as unused
++  # at link time.  This suppresses only that driver diagnostic, not source
++  # warnings.
++  if(CORE_PLATFORM_NAME STREQUAL "ps4")
++    target_link_options(${APP_NAME_LC} PRIVATE -Wno-unused-command-line-argument)
++  endif()
+   # Orbis links musl, whose pthread default stack is only 128 KiB.  Wrap the
+   # creator so every Kodi thread gets at least 2 MiB (PlatformFreebsd.cpp).
+   if(CMAKE_SYSTEM_NAME STREQUAL "Orbis")
+@@ -529,6 +539,44 @@ whole_archive(_MAIN_LIBRARIES ${core_DEPENDS})
  target_link_libraries(${APP_NAME_LC} ${_MAIN_LIBRARIES} lib${APP_NAME_LC} ${DEPLIBS})
  unset(_MAIN_LIBRARIES)
  
@@ -12,14 +36,91 @@ index d5541cd4c0..0a95d25949 100644
 +if(CORE_PLATFORM_NAME STREQUAL "ps4" AND PS4_BUILTIN_PVR)
 +  target_link_libraries(${APP_NAME_LC}
 +    "-Wl,--whole-archive"
-+    "/tmp/kodi-deps-ps4/lib/pvr.iptvsimple.a"
++    "${DEPS_PS4}/lib/pvr.iptvsimple.a"
 +    "-Wl,--no-whole-archive"
-+    "/tmp/kodi-deps-ps4/lib/libpugixml.a")
++    "${DEPS_PS4}/lib/libpugixml.a")
++endif()
++
++# PS4 game client: optional test core, never part of the runtime package.
++# Kodi resolves game add-ons itself; the runtime must provide a generic
++# loader, not link every emulator.  Enable only for a separate add-on test
++# package with -DPS4_BUILTIN_GAME=ON.
++if(CORE_PLATFORM_NAME STREQUAL "ps4" AND PS4_BUILTIN_GAME)
++  target_link_libraries(${APP_NAME_LC}
++    "-Wl,--whole-archive"
++    "${DEPS_PS4}/lib/game.libretro-ps4.a"
++    "-Wl,--no-whole-archive"
++    "${DEPS_PS4}/lib/fbalpha2012_neogeo_libretro.a"
++    "${DEPS_PS4}/lib/fbneo_libretro.a"
++    "${DEPS_PS4}/lib/libps4wchar2.a"
++    "${DEPS_PS4}/lib/librcheevoslib.a"
++    "${DEPS_PS4}/lib/libtinyxml.a")
++endif()
++
++# The built-in add-on registry is data-driven.  Only expose the entries that
++# are actually linked into this executable; the runtime package has neither.
++if(CORE_PLATFORM_NAME STREQUAL "ps4")
++  if(PS4_BUILTIN_PVR)
++    target_compile_definitions(addons_binary-addons PRIVATE PS4_BUILTIN_PVR=1)
++  endif()
++  if(PS4_BUILTIN_GAME)
++    target_compile_definitions(addons_binary-addons PRIVATE PS4_BUILTIN_GAME=1)
++  endif()
 +endif()
 +
  if(${CORE_SYSTEM_NAME} MATCHES "windows")
    set(_bundle_dir $<TARGET_FILE_DIR:${APP_NAME_LC}>)
  else()
+diff --git a/cmake/modules/FindFFMPEG.cmake b/cmake/modules/FindFFMPEG.cmake
+index 3ba77021ae..d362303d2c 100644
+--- a/cmake/modules/FindFFMPEG.cmake
++++ b/cmake/modules/FindFFMPEG.cmake
+@@ -220,10 +220,19 @@ macro(buildFFMPEG)
+                       ${CMAKE_SOURCE_DIR}/tools/depends/target/ffmpeg/011-ffmpeg-all-ps4-tcp-tuning.patch
+                       <SOURCE_DIR>
+                       COMMAND ${CMAKE_COMMAND} -E copy
+-                      ${CMAKE_SOURCE_DIR}/tools/depends/target/ffmpeg/012-ffmpeg-all-ps4-dns-retry-ipv4.patch
++                      ${CMAKE_SOURCE_DIR}/tools/depends/target/ffmpeg/014-ffmpeg-all-ps4-tls-groups.patch
+                       <SOURCE_DIR>
+                       COMMAND ${CMAKE_COMMAND} -E copy
+-                      ${CMAKE_SOURCE_DIR}/tools/depends/target/ffmpeg/014-ffmpeg-all-ps4-tls-groups.patch
++                      ${CMAKE_SOURCE_DIR}/tools/depends/target/ffmpeg/016-ffmpeg-all-tls-mbedtls-ca-env.patch
++                      <SOURCE_DIR>
++                      COMMAND ${CMAKE_COMMAND} -E copy
++                      ${CMAKE_SOURCE_DIR}/tools/depends/target/ffmpeg/017-ffmpeg-all-ps4-videodec2.patch
++                      <SOURCE_DIR>
++                      COMMAND ${CMAKE_COMMAND} -E copy
++                      ${CMAKE_SOURCE_DIR}/tools/depends/target/ffmpeg/018-ffmpeg-all-ps4-tls-session-resume.patch
++                      <SOURCE_DIR>
++                      COMMAND ${CMAKE_COMMAND} -E copy
++                      ${CMAKE_SOURCE_DIR}/tools/depends/target/ffmpeg/019-ffmpeg-all-ps4-native-http.patch
+                       <SOURCE_DIR>
+     )
+ 
+@@ -467,6 +476,10 @@ else()
+           # pkg-config LDFLAGS always seem to have -l<name> listed. We dont need that, as
+           # the target gets a direct path to the physical lib
+           list(REMOVE_ITEM FFMPEG_${libname_UPPER}_LDFLAGS "-l${name}")
++          # PS4 has no pthread library: libc provides the thread shim.  The
++          # flag is harmless but the clang driver reports it as unused.
++          list(REMOVE_ITEM FFMPEG_${libname_UPPER}_LDFLAGS "-pthread")
++          list(REMOVE_ITEM FFMPEG_${libname_UPPER}_STATIC_LDFLAGS "-pthread")
+ 
+           # Darwin platforms return a list that cmake splits "framework libname" into separate
+           # items, therefore the link arguments become -framework -libname causing link failures
+diff --git a/cmake/modules/FindPCRE2.cmake b/cmake/modules/FindPCRE2.cmake
+index 31f6abd544..0e10ce1f9c 100644
+--- a/cmake/modules/FindPCRE2.cmake
++++ b/cmake/modules/FindPCRE2.cmake
+@@ -20,7 +20,7 @@ if(NOT TARGET ${APP_NAME_LC}::${CMAKE_FIND_PACKAGE_NAME})
+     generate_patchcommand("${patches}")
+     unset(patches)
+ 
+-    if(CORE_SYSTEM_NAME STREQUAL darwin_embedded OR CMAKE_SYSTEM_NAME STREQUAL "Emscripten" OR WINDOWS_STORE)
++    if(CORE_SYSTEM_NAME STREQUAL darwin_embedded OR CMAKE_SYSTEM_NAME STREQUAL "Emscripten" OR WINDOWS_STORE OR CMAKE_SYSTEM_NAME STREQUAL "Orbis")
+       set(EXTRA_ARGS -DPCRE2_SUPPORT_JIT=OFF)
+     else()
+       set(EXTRA_ARGS -DPCRE2_SUPPORT_JIT=ON)
 diff --git a/lib/libUPnP/Neptune/Source/Core/NptConfig.h b/lib/libUPnP/Neptune/Source/Core/NptConfig.h
 index ba115ecc8a..d963342781 100644
 --- a/lib/libUPnP/Neptune/Source/Core/NptConfig.h
@@ -38,6 +139,89 @@ index ba115ecc8a..d963342781 100644
  /* symbian */
  #if defined(__SYMBIAN32__)
  /* If defined, specify the stack size of each NPT_Thread. */
+diff --git a/lib/libUPnP/Neptune/Source/System/Bsd/NptBsdNetwork.cpp b/lib/libUPnP/Neptune/Source/System/Bsd/NptBsdNetwork.cpp
+index 6208185e50..063a4da9cb 100644
+--- a/lib/libUPnP/Neptune/Source/System/Bsd/NptBsdNetwork.cpp
++++ b/lib/libUPnP/Neptune/Source/System/Bsd/NptBsdNetwork.cpp
+@@ -32,6 +32,10 @@
+ #include "NptConstants.h"
+ #include "NptSockets.h"
+ 
++#if defined(__ORBIS__)
++#include <orbis/NetCtl.h>
++#endif
++
+ #if defined(NPT_CONFIG_HAVE_NET_IF_DL_H)
+ #include <net/if_dl.h>
+ #endif
+@@ -208,7 +212,66 @@ NPT_IpAddress::Parse(const char* name)
+ }
+ #endif
+ 
+-#if defined(NPT_CONFIG_HAVE_GETIFADDRS)
++#if defined(__ORBIS__)
++/*----------------------------------------------------------------------
++|   NPT_NetworkInterface::GetNetworkInterfaces (Orbis)
+++---------------------------------------------------------------------*/
++/* Orbis' getifaddrs() ends in the routing socket and returns
++ * EPROTONOSUPPORT, which aborts the SSDP listen task and leaves the UPnP
++ * control point half-started.  NetCtl already knows the active connection;
++ * build the single interface the console exposes from it.  Generic: no
++ * address, interface name or port is hardcoded. */
++NPT_Result
++NPT_NetworkInterface::GetNetworkInterfaces(NPT_List<NPT_NetworkInterface*>& interfaces)
++{
++    interfaces.Clear();
++
++    OrbisNetCtlInfo info;
++    if (sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_IP_ADDRESS, &info) != 0 ||
++        info.ip_address[0] == '\0') {
++        return NPT_ERROR_BASE_UNIX-EPROTONOSUPPORT;
++    }
++
++    NPT_IpAddress primary;
++    if (NPT_FAILED(primary.Parse(info.ip_address))) {
++        return NPT_ERROR_INVALID_PARAMETERS;
++    }
++
++    NPT_IpAddress netmask;
++    if (sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_NETMASK, &info) != 0 ||
++        NPT_FAILED(netmask.Parse(info.netmask))) {
++        netmask.Parse("255.255.255.0");
++    }
++
++    NPT_IpAddress broadcast;
++    const unsigned long mask = netmask.AsLong();
++    broadcast.Set((primary.AsLong() & mask) | ~mask);
++
++    unsigned char mac[6] = {0};
++    unsigned int mac_length = 0;
++    if (sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_ETHER_ADDR, &info) == 0) {
++        NPT_CopyMemory(mac, info.ether_addr, sizeof(mac));
++        mac_length = sizeof(mac);
++    }
++
++    const char* name = "eth0";
++    if (sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_DEVICE, &info) == 0 && info.device != 0) {
++        name = "wlan0";
++    }
++
++    NPT_MacAddress mac_address(NPT_MacAddress::TYPE_ETHERNET, mac, mac_length);
++    NPT_NetworkInterface* iface = new NPT_NetworkInterface(
++        name, mac_address,
++        NPT_NETWORK_INTERFACE_FLAG_BROADCAST | NPT_NETWORK_INTERFACE_FLAG_MULTICAST);
++    if (iface == NULL) {
++        return NPT_ERROR_OUT_OF_MEMORY;
++    }
++    iface->AddAddress(NPT_NetworkInterfaceAddress(primary, broadcast, NPT_IpAddress::Any,
++                                                  netmask));
++    interfaces.Add(iface);
++    return NPT_SUCCESS;
++}
++#elif defined(NPT_CONFIG_HAVE_GETIFADDRS)
+ /*----------------------------------------------------------------------
+ |   NPT_NetworkInterface::GetNetworkInterfaces
+ +---------------------------------------------------------------------*/
 diff --git a/system/shaders/GLES/2.0/gles_pack.frag b/system/shaders/GLES/2.0/gles_pack.frag
 index 45f776ced9..22a9afbd6a 100644
 --- a/system/shaders/GLES/2.0/gles_pack.frag
@@ -586,6 +770,80 @@ index baa55cea86..c3cd68ef3b 100644
 +     return ret < 0 ? ff_neterrno() : ret;
 + }
 + 
+diff --git a/tools/depends/target/ffmpeg/012-ffmpeg-all-ps4-dns-retry-ipv4.patch b/tools/depends/target/ffmpeg/012-ffmpeg-all-ps4-dns-retry-ipv4.patch
+deleted file mode 100644
+index c2cb01e9f5..0000000000
+--- a/tools/depends/target/ffmpeg/012-ffmpeg-all-ps4-dns-retry-ipv4.patch
++++ /dev/null
+@@ -1,68 +0,0 @@
+-From: Kodi PS4 port
+-Subject: [PATCH] libavformat/tcp: retry transient DNS errors and fall back to IPv4
+-
+-The PS4 Wi-Fi resolver returns EAI_SYSTEM/EAI_FAIL while the link is
+-settling.  Retry transient errors with IPv4 first and use AF_UNSPEC only
+-as a fallback, so a missing IPv6 route does not delay HLS/channel open.
+----
+---- a/libavformat/tcp.c
+-+++ b/libavformat/tcp.c
+-@@ -77,6 +77,17 @@
+-     .version    = LIBAVUTIL_VERSION_INT,
+- };
+- 
+-+static int is_transient_dns_error(int ret)
+-+{
+-+    if (ret == EAI_AGAIN || ret == EAI_FAIL)
+-+        return 1;
+-+#ifdef EAI_SYSTEM
+-+    if (ret == EAI_SYSTEM)
+-+        return 1;
+-+#endif
+-+    return 0;
+-+}
+-+
+- static int customize_fd(void *ctx, int fd, int family)
+- {
+-     TCPContext *s = ctx;
+-@@ -175,22 +186,29 @@
+-         s->open_timeout =
+-         h->rw_timeout   = s->rw_timeout;
+-     }
+--    hints.ai_family = AF_UNSPEC;
+-     hints.ai_socktype = SOCK_STREAM;
+-     snprintf(portstr, sizeof(portstr), "%d", port);
+-     if (s->listen)
+-         hints.ai_flags |= AI_PASSIVE;
+--    for (int attempt = 0; attempt < 3; attempt++) {
+--        if (!hostname[0])
+--            ret = getaddrinfo(NULL, portstr, &hints, &ai);
+--        else
+--            ret = getaddrinfo(hostname, portstr, &hints, &ai);
+--        if (ret == 0 || ret != EAI_AGAIN)
+-+
+-+    /* PS4: retry transient resolver failures with IPv4 first.  The console
+-+     * has no usable IPv6 route, so AF_UNSPEC is only a fallback. */
+-+    for (int pass = 0; pass < 2; pass++) {
+-+        hints.ai_family = pass == 0 ? AF_INET : AF_UNSPEC;
+-+        for (int attempt = 0; attempt < 3; attempt++) {
+-+            if (!hostname[0])
+-+                ret = getaddrinfo(NULL, portstr, &hints, &ai);
+-+            else
+-+                ret = getaddrinfo(hostname, portstr, &hints, &ai);
+-+            if (ret == 0 || !is_transient_dns_error(ret))
+-+                break;
+-+            av_log(h, AV_LOG_WARNING,
+-+                   "getaddrinfo(%s) returned %s, retry %d/3 (family %d)\n",
+-+                   hostname, gai_strerror(ret), attempt + 1, hints.ai_family);
+-+            av_usleep(100000 * (attempt + 1));
+-+        }
+-+        if (ret == 0 || !is_transient_dns_error(ret))
+-             break;
+--        av_log(h, AV_LOG_WARNING,
+--               "getaddrinfo(%s) returned EAI_AGAIN, retry %d/3\n",
+--               hostname, attempt + 1);
+--        av_usleep(100000 * (attempt + 1));
+-     }
+-     if (ret) {
+-         av_log(h, AV_LOG_ERROR,
 diff --git a/tools/depends/target/ffmpeg/014-ffmpeg-all-ps4-tls-groups.patch b/tools/depends/target/ffmpeg/014-ffmpeg-all-ps4-tls-groups.patch
 index 96184740c5..976642a496 100644
 --- a/tools/depends/target/ffmpeg/014-ffmpeg-all-ps4-tls-groups.patch
@@ -618,7 +876,7 @@ index 96184740c5..976642a496 100644
  +        av_log(h, AV_LOG_DEBUG, "Failed to set TLS groups: %s\n", openssl_get_error(c));
  +#endif
 diff --git a/tools/depends/target/ffmpeg/CMakeLists.txt b/tools/depends/target/ffmpeg/CMakeLists.txt
-index 52fed894fc..e0ceca6f52 100644
+index 52fed894fc..4025378982 100644
 --- a/tools/depends/target/ffmpeg/CMakeLists.txt
 +++ b/tools/depends/target/ffmpeg/CMakeLists.txt
 @@ -58,9 +58,15 @@ list(APPEND ffmpeg_conf --disable-doc
@@ -634,15 +892,16 @@ index 52fed894fc..e0ceca6f52 100644
  if(CMAKE_C_FLAGS)
    if(CORE_PLATFORM_NAME STREQUAL "ps4")
 -    list(APPEND ffmpeg_conf "--extra-cflags=${CMAKE_C_FLAGS} -I${PS4_DEPS_PATH}/include")
-+    list(APPEND ffmpeg_conf "--extra-cflags=${CMAKE_C_FLAGS} -D__ORBIS__ -I${PS4_DEPS_PATH}/include")
++    list(APPEND ffmpeg_conf "--extra-cflags=${CMAKE_C_FLAGS} -D__ORBIS__ -I${PS4_DEPS_PATH}/include -Wno-implicit-fallthrough -Wno-unknown-pragmas")
    else()
      list(APPEND ffmpeg_conf "--extra-cflags=${CMAKE_C_FLAGS}")
    endif()
-@@ -186,6 +192,11 @@ list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/010-ffmpeg-all-
+@@ -184,8 +190,11 @@ list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/008-ffmpeg-all-
+ list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/009-ffmpeg-all-ps4-socket-cloexec-retry.patch)
+ list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/010-ffmpeg-all-ps4-getaddrinfo-retry.patch)
  list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/011-ffmpeg-all-ps4-tcp-tuning.patch)
- list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/012-ffmpeg-all-ps4-dns-retry-ipv4.patch)
+-list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/012-ffmpeg-all-ps4-dns-retry-ipv4.patch)
  list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/014-ffmpeg-all-ps4-tls-groups.patch)
-+list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/015-ffmpeg-all-ps4-net-policy.patch)
 +list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/016-ffmpeg-all-tls-mbedtls-ca-env.patch)
 +list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/017-ffmpeg-all-ps4-videodec2.patch)
 +list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/018-ffmpeg-all-ps4-tls-session-resume.patch)
@@ -750,38 +1009,94 @@ index 000d332ee7..62c8f7ec77 100644
  } // namespace
  
 diff --git a/xbmc/addons/AddonInstaller.cpp b/xbmc/addons/AddonInstaller.cpp
-index 6cdef9d3c8..7f17dc69ca 100644
+index 6cdef9d3c8..2d1be82193 100644
 --- a/xbmc/addons/AddonInstaller.cpp
 +++ b/xbmc/addons/AddonInstaller.cpp
-@@ -40,7 +40,11 @@
+@@ -31,6 +31,7 @@
+ #include "guilib/GUIComponent.h"
+ #include "guilib/GUIWindowManager.h" // for callback
+ #include "jobs/JobManager.h"
++#include "messaging/ApplicationMessenger.h"
+ #include "messaging/helpers/DialogHelper.h"
+ #include "messaging/helpers/DialogOKHelper.h"
+ #include "resources/LocalizeStrings.h"
+@@ -40,12 +41,19 @@
  #include "settings/SettingsComponent.h"
  #include "utils/FileOperationJob.h"
  #include "utils/FileUtils.h"
 +#include "utils/MemUtils.h"
  #include "utils/StringUtils.h"
 +#if defined(TARGET_PS4)
++#include "platform/ps4/PS4AllocTrace.h"
 +#include "platform/ps4/PS4MemCanary.h"
 +#endif
  #include "utils/URIUtils.h"
  #include "utils/Variant.h"
  #include "utils/XTimeUtils.h"
-@@ -691,6 +695,24 @@ bool CAddonInstallJob::Equals(const CJob* job) const
+ #include "utils/log.h"
+ 
++#include <algorithm>
++#include <cstdint>
+ #include <functional>
+ #include <memory>
+ #include <mutex>
+@@ -444,6 +452,16 @@ bool CAddonInstaller::DoInstall(const AddonPtr& addon,
+                                 DependencyJob dependsInstall,
+                                 AllowCheckForUpdates allowCheckForUpdates)
+ {
++#if defined(TARGET_PS4)
++  /* Release GUI resources before the install job is queued.  This runs on
++   * the GUI thread (the Add-on browser and modal installers); the job then
++   * starts with the freed windows/textures instead of aborting on a low
++   * flexible-heap reading. */
++  if (CServiceBroker::GetAppMessenger() &&
++      CServiceBroker::GetAppMessenger()->IsGUIThread())
++    PS4MemoryReleaseForAddonInstall();
++#endif
++
+   // check whether we already have the addon installing
+   std::unique_lock lock(m_critSection);
+   if (m_downloadJobs.contains(addon->ID()))
+@@ -691,6 +709,47 @@ bool CAddonInstallJob::Equals(const CJob* job) const
  
  bool CAddonInstallJob::DoWork()
  {
 +#if defined(TARGET_PS4)
++  /* The install path may release the emergency reserve to make room.  Put
++   * it back when the job returns, on success or failure. */
++  struct PS4ReserveRestore
++  {
++    ~PS4ReserveRestore() { PS4MemoryReserveInit(); }
++  } reserveRestore;
++#endif
++
++#if defined(TARGET_PS4)
 +  /* Resolving/installing an addon builds CAddonRepos, parses the repository
-+   * JSON and can start CPython.  First release Home/PVR/texture caches; only
-+   * abort if the heap is still too small after that.  The abort is a safety
-+   * net, not the final behaviour: full add-on support must make room. */
++   * JSON and can start CPython.  The GUI thread releases inactive windows,
++   * textures and channel logos before the job is queued; a modal install can
++   * do the same here.  The remaining check is sized to the package instead
++   * of a fixed 64 MB: a 75 KB weather addon does not need the same headroom
++   * as a large binary addon.  It is still a safety net, not the final
++   * behaviour. */
 +  if (KODI::MEMORY::GetAvailableFlexibleMemorySize() < 192ULL * 1024ULL * 1024ULL)
-+    PS4MemoryReleaseForPlayback();
++  {
++    if (CServiceBroker::GetAppMessenger() &&
++        CServiceBroker::GetAppMessenger()->IsGUIThread())
++      PS4MemoryReleaseForAddonInstall();
++    else
++      PS4MemoryReleaseForPlayback();
++  }
++  const uint64_t packageSize = m_addon->PackageSize();
++  const uint64_t minimumFree =
++      std::max<uint64_t>(8ULL * 1024ULL * 1024ULL,
++                         packageSize * 3ULL + 4ULL * 1024ULL * 1024ULL);
 +  const uint64_t flexible = KODI::MEMORY::GetAvailableFlexibleMemorySize();
-+  if (flexible > 0 && flexible < 64ULL * 1024ULL * 1024ULL)
++  if (flexible > 0 && flexible < minimumFree)
 +  {
 +    CLog::Log(LOGERROR,
-+              "PS4 addon install: flex={} MB below 64 MB after releasing caches; aborting {}",
-+              flexible / (1024ULL * 1024ULL), m_addon->ID());
++              "PS4 addon install: flex={} MB below {} MB for package {} KB; aborting {}",
++              flexible / (1024ULL * 1024ULL), minimumFree / (1024ULL * 1024ULL),
++              packageSize / 1024ULL, m_addon->ID());
 +    ReportInstallError(m_addon->ID(), m_addon->ID());
 +    return false;
 +  }
@@ -790,7 +1105,7 @@ index 6cdef9d3c8..7f17dc69ca 100644
    m_currentType = CAddonInstallJob::TYPE_DOWNLOAD;
  
    SetTitle(StringUtils::Format(
-@@ -1082,9 +1104,11 @@ bool CAddonInstallJob::Install(const std::string &installFrom, const RepositoryP
+@@ -1082,9 +1141,11 @@ bool CAddonInstallJob::Install(const std::string &installFrom, const RepositoryP
    if (ShouldCancel(0, totalSteps))
      return false;
  
@@ -805,7 +1120,7 @@ index 6cdef9d3c8..7f17dc69ca 100644
  
    // The first thing we do is install dependencies
    for (auto it = deps.begin(); it != deps.end(); ++it)
-@@ -1133,7 +1157,17 @@ bool CAddonInstallJob::Install(const std::string &installFrom, const RepositoryP
+@@ -1133,7 +1194,17 @@ bool CAddonInstallJob::Install(const std::string &installFrom, const RepositoryP
            const std::string& parentRepoId =
                m_addon->Origin().empty() && repo ? repo->ID() : m_addon->Origin();
  
@@ -824,6 +1139,34 @@ index 6cdef9d3c8..7f17dc69ca 100644
            {
              CLog::Log(LOGERROR, "CAddonInstallJob[{}]: failed to find dependency {}", m_addon->ID(),
                        addonID);
+diff --git a/xbmc/addons/AddonStatusHandler.cpp b/xbmc/addons/AddonStatusHandler.cpp
+index 845c3ca4b7..572d0d9be7 100644
+--- a/xbmc/addons/AddonStatusHandler.cpp
++++ b/xbmc/addons/AddonStatusHandler.cpp
+@@ -94,9 +94,8 @@ void CAddonStatusHandler::Process()
+   if (m_status == ADDON_STATUS_NEED_RESTART)
+   {
+     HELPERS::ShowOKDialogLines(CVariant{heading}, CVariant{24074});
+-    CServiceBroker::GetAddonMgr()
+-        .GetCallbackForType(m_addon->Type())
+-        ->RequestRestart(m_addon->ID(), m_instanceId, true);
++    if (auto* callback = CServiceBroker::GetAddonMgr().GetCallbackForType(m_addon->Type()))
++      callback->RequestRestart(m_addon->ID(), m_instanceId, true);
+   }
+   /* Some required settings are missing/invalid */
+   else if (m_status == ADDON_STATUS_NEED_SETTINGS)
+@@ -118,9 +117,8 @@ void CAddonStatusHandler::Process()
+     {
+       //! @todo Doesn't dialogaddonsettings save these automatically? It should do this.
+       m_addon->SaveSettings(m_instanceId);
+-      CServiceBroker::GetAddonMgr()
+-          .GetCallbackForType(m_addon->Type())
+-          ->RequestRestart(m_addon->ID(), m_instanceId, true);
++      if (auto* callback = CServiceBroker::GetAddonMgr().GetCallbackForType(m_addon->Type()))
++        callback->RequestRestart(m_addon->ID(), m_instanceId, true);
+     }
+   }
+ }
 diff --git a/xbmc/addons/RepositoryUpdater.cpp b/xbmc/addons/RepositoryUpdater.cpp
 index 420f786528..058f13c61a 100644
 --- a/xbmc/addons/RepositoryUpdater.cpp
@@ -948,21 +1291,35 @@ index 420f786528..058f13c61a 100644
  
    if (!m_timer.Start(delta))
 diff --git a/xbmc/addons/binary-addons/AddonDll.cpp b/xbmc/addons/binary-addons/AddonDll.cpp
-index ea0b211c58..beaccea6bd 100644
+index ea0b211c58..66eafbd878 100644
 --- a/xbmc/addons/binary-addons/AddonDll.cpp
 +++ b/xbmc/addons/binary-addons/AddonDll.cpp
-@@ -149,6 +149,18 @@ bool CAddonDll::LoadDll()
+@@ -31,7 +31,13 @@
+ #include "platform/darwin/ios-common/DarwinEmbedUtils.h"
+ #endif
+ 
++#if defined(TARGET_PS4)
++#include "platform/ps4/PS4Runtime.h"
++#include <unistd.h>
++#endif
++
+ #include <algorithm>
++#include <exception>
+ #include <utility>
+ 
+ using namespace KODI::MESSAGING;
+@@ -149,6 +155,18 @@ bool CAddonDll::LoadDll()
    if (m_pDll)
      return true;
  
 +#if defined(TARGET_PS4)
-+  /* The PS4 SDK dlopen() is a stub.  pvr.iptvsimple is linked into the
-+   * executable, so use its ADDON_* entry points directly. */
-+  if (ID() == "pvr.iptvsimple")
++  /* The PS4 SDK dlopen() is a stub.  Add-ons linked into the executable are
++   * found through the generated static registry, not through ID branches. */
++  if (const BuiltinAddonEntry* builtin = FindBuiltinAddon(ID()))
 +  {
 +    CLog::Log(LOGINFO, "ADDON: {} linked as built-in (dlopen unavailable)", ID());
 +    m_pDll = std::make_unique<DllAddon>();
-+    m_pDll->SetBuiltinFunctions();
++    m_pDll->SetBuiltinFunctions(*builtin);
 +    return true;
 +  }
 +#endif
@@ -970,52 +1327,417 @@ index ea0b211c58..beaccea6bd 100644
    std::string strFileName = LibPath();
    if (strFileName.empty())
      return false;
+@@ -174,6 +192,10 @@ bool CAddonDll::LoadDll()
+ ADDON_STATUS CAddonDll::Create(KODI_ADDON_INSTANCE_STRUCT* firstKodiInstance)
+ {
+   CLog::Log(LOGDEBUG, "ADDON: Dll Initializing - {}", Name());
++#if defined(TARGET_PS4)
++  PS4OwnerScope ownerScope(ID().c_str());
++  PS4RuntimeAddonEvent(ID().c_str(), "create-begin");
++#endif
+   m_initialized = false;
+ 
+   if (!LoadDll())
+@@ -185,21 +207,42 @@ ADDON_STATUS CAddonDll::Create(KODI_ADDON_INSTANCE_STRUCT* firstKodiInstance)
+   for (unsigned int id = ADDON_GLOBAL_MAIN; id <= ADDON_GLOBAL_MAX; ++id)
+   {
+     if (!CheckAPIVersion(id))
++    {
++      Destroy();
+       return ADDON_STATUS_PERMANENT_FAILURE;
++    }
+   }
+ 
+   /* Allocate the helper function class to allow crosstalk over
+      helper add-on headers */
+   if (!Interface_Base::InitInterface(this, m_interface, firstKodiInstance))
++  {
++    Destroy();
+     return ADDON_STATUS_PERMANENT_FAILURE;
++  }
+ 
+   /* Call Create to make connections, initializing data or whatever is
+-     needed to become the AddOn running */
+-  ADDON_STATUS status = m_pDll->Create(&m_interface);
++     needed to become the AddOn running.  An add-on exception must not
++     escape the C ABI and terminate Kodi. */
++  ADDON_STATUS status = ADDON_STATUS_PERMANENT_FAILURE;
++  try
++  {
++    status = m_pDll->Create(&m_interface);
+ 
+-  // "C" ABI related call, if on add-on used.
+-  if (status == ADDON_STATUS_OK && m_interface.toAddon->create)
+-    status = m_interface.toAddon->create(m_interface.firstKodiInstance, &m_interface.addonBase);
++    // "C" ABI related call, if on add-on used.
++    if (status == ADDON_STATUS_OK && m_interface.toAddon->create)
++      status = m_interface.toAddon->create(m_interface.firstKodiInstance, &m_interface.addonBase);
++  }
++  catch (const std::exception& e)
++  {
++    CLog::Log(LOGERROR, "ADDON: {} threw during Create: {}", ID(), e.what());
++    status = ADDON_STATUS_PERMANENT_FAILURE;
++  }
++  catch (...)
++  {
++    CLog::Log(LOGERROR, "ADDON: {} threw an unknown exception during Create", ID());
++    status = ADDON_STATUS_PERMANENT_FAILURE;
++  }
+ 
+   if (status == ADDON_STATUS_OK)
+   {
+@@ -207,7 +250,9 @@ ADDON_STATUS CAddonDll::Create(KODI_ADDON_INSTANCE_STRUCT* firstKodiInstance)
+   }
+   else if (status == ADDON_STATUS_NEED_SETTINGS)
+   {
+-    if ((status = TransferSettings(ADDON_SETTINGS_ID)) == ADDON_STATUS_OK)
++    const ADDON_STATUS transferStatus = TransferSettings(ADDON_SETTINGS_ID);
++    status = transferStatus;
++    if (status == ADDON_STATUS_OK)
+       m_initialized = true;
+     else
+       new CAddonStatusHandler(ID(), ADDON_SETTINGS_ID, status, false);
+@@ -222,28 +267,50 @@ ADDON_STATUS CAddonDll::Create(KODI_ADDON_INSTANCE_STRUCT* firstKodiInstance)
+     std::string heading =
+         StringUtils::Format("{}: {}", CAddonInfo::TranslateType(Type(), true), Name());
+     HELPERS::ShowOKDialogLines(CVariant{ heading }, CVariant{ 24070 }, CVariant{ 24071 });
++
++    /* A failed Create must not leave a live add-on base behind. */
++    Destroy();
+   }
+ 
++#if defined(TARGET_PS4)
++  PS4RuntimeAddonEvent(ID().c_str(), "create-end");
++#endif
+   return status;
+ }
+ 
+ void CAddonDll::Destroy()
+ {
+-  /* Unload library file */
+-  if (m_pDll)
++#if defined(TARGET_PS4)
++  PS4OwnerScope ownerScope(ID().c_str());
++  PS4RuntimeAddonEvent(ID().c_str(), "destroy");
++#endif
++  if (!m_pDll)
++    return;
++
++  /* The add-on clears its own single-instance pointer in the instance
++   * destructor.  Keep the host clear after destroy() so destroy_instance
++   * still sees the live single-object marker and does not delete the module
++   * a second time. */
++  try
+   {
+-    if (m_interface.toAddon->destroy)
++    if (m_interface.toAddon && m_interface.toAddon->destroy)
+       m_interface.toAddon->destroy(m_interface.addonBase);
+-    m_pDll->Unload();
+   }
+-
+-  Interface_Base::DeInitInterface(m_interface);
+-
+-  if (m_pDll)
++  catch (const std::exception& e)
+   {
+-    m_pDll.reset();
+-    CLog::Log(LOGINFO, "ADDON: Dll Destroyed - {}", Name());
++    CLog::Log(LOGERROR, "ADDON: {} threw during Destroy: {}", ID(), e.what());
+   }
++  catch (...)
++  {
++    CLog::Log(LOGERROR, "ADDON: {} threw an unknown exception during Destroy", ID());
++  }
++  m_interface.globalSingleInstance = nullptr;
++  m_interface.addonBase = nullptr;
++
++  m_pDll->Unload();
++  Interface_Base::DeInitInterface(m_interface);
++  m_pDll.reset();
++  CLog::Log(LOGINFO, "ADDON: Dll Destroyed - {}", Name());
+ 
+   ResetSettings(ADDON_SETTINGS_ID);
+ 
+@@ -259,21 +326,64 @@ ADDON_STATUS CAddonDll::CreateInstance(KODI_ADDON_INSTANCE_STRUCT* instance)
+ 
+   ADDON_STATUS status = ADDON_STATUS_OK;
+ 
++#if defined(TARGET_PS4)
++  PS4OwnerScope ownerScope(ID().c_str());
++  PS4RuntimeAddonEvent(ID().c_str(), "instance-begin");
++#endif
++
++  instance->hdl = nullptr;
++
+   if (!m_initialized)
+     status = Create(instance);
++
+   if (status != ADDON_STATUS_OK)
+     return status;
+ 
+   /* Check version of requested instance type */
+-  if (!CheckAPIVersion(instance->info->type))
++  const bool versionOk = CheckAPIVersion(instance->info->type);
++  if (!versionOk)
++  {
++    Destroy();
+     return ADDON_STATUS_PERMANENT_FAILURE;
++  }
++
++  if (!m_interface.toAddon || !m_interface.toAddon->create_instance)
++  {
++    Destroy();
++    return ADDON_STATUS_PERMANENT_FAILURE;
++  }
++
++  try
++  {
++    status = m_interface.toAddon->create_instance(m_interface.addonBase, instance);
++  }
++  catch (const std::exception& e)
++  {
++    CLog::Log(LOGERROR, "ADDON: {} threw during CreateInstance: {}", ID(), e.what());
++    status = ADDON_STATUS_PERMANENT_FAILURE;
++  }
++  catch (...)
++  {
++    CLog::Log(LOGERROR, "ADDON: {} threw an unknown exception during CreateInstance", ID());
++    status = ADDON_STATUS_PERMANENT_FAILURE;
++  }
+ 
+-  status = m_interface.toAddon->create_instance(m_interface.addonBase, instance);
++#if defined(TARGET_PS4)
++  PS4RuntimeAddonEvent(ID().c_str(), "instance-end");
++#endif
+ 
+-  if (instance->info)
++  if (status == ADDON_STATUS_OK && instance->hdl != nullptr)
+   {
+     m_usedInstances[instance->info->kodi] = instance;
+   }
++  else
++  {
++    if (status == ADDON_STATUS_OK)
++      status = ADDON_STATUS_PERMANENT_FAILURE;
++
++    /* A failed instance must not be recorded for a later destroy. */
++    instance->hdl = nullptr;
++  }
+ 
+   return status;
+ }
+@@ -283,10 +393,29 @@ void CAddonDll::DestroyInstance(const KODI_ADDON_INSTANCE_STRUCT* instance)
+   if (m_usedInstances.empty())
+     return;
+ 
++#if defined(TARGET_PS4)
++  PS4OwnerScope ownerScope(ID().c_str());
++#endif
++
+   auto it = m_usedInstances.find(instance->info->kodi);
+   if (it != m_usedInstances.end())
+   {
+-    m_interface.toAddon->destroy_instance(m_interface.addonBase, it->second);
++    if (m_interface.toAddon && m_interface.toAddon->destroy_instance)
++    {
++      try
++      {
++        m_interface.toAddon->destroy_instance(m_interface.addonBase, it->second);
++      }
++      catch (const std::exception& e)
++      {
++        CLog::Log(LOGERROR, "ADDON: {} threw during DestroyInstance: {}", ID(), e.what());
++      }
++      catch (...)
++      {
++        CLog::Log(LOGERROR, "ADDON: {} threw an unknown exception during DestroyInstance",
++                  ID());
++      }
++    }
+     m_usedInstances.erase(it);
+   }
+ 
 diff --git a/xbmc/addons/binary-addons/DllAddon.h b/xbmc/addons/binary-addons/DllAddon.h
-index f1090959c7..ffb8c29d16 100644
+index f1090959c7..b48f105578 100644
 --- a/xbmc/addons/binary-addons/DllAddon.h
 +++ b/xbmc/addons/binary-addons/DllAddon.h
-@@ -10,6 +10,19 @@
+@@ -10,6 +10,70 @@
  
  #include "DynamicDll.h"
  
++#include <string>
++
 +#if defined(TARGET_PS4)
 +#include "addons/kodi-dev-kit/include/kodi/c-api/addon_base.h"
 +
 +/* Built-in binary add-ons: the PS4 SDK dlopen() is a stub, so the add-on is
 + * linked into the executable and these C entry points are referenced
-+ * directly. */
++ * directly.  Each add-on gets a unique prefix because a static link cannot
++ * resolve two strong ADDON_Create symbols. */
 +extern "C" {
++#if defined(PS4_BUILTIN_PVR)
 +ADDON_STATUS ADDON_Create(void* addonInterface);
 +const char* ADDON_GetTypeVersion(int type);
 +const char* ADDON_GetTypeMinVersion(int type);
++#endif
++
++#if defined(PS4_BUILTIN_GAME)
++ADDON_STATUS GAME_ADDON_Create(void* addonInterface);
++const char* GAME_ADDON_GetTypeVersion(int type);
++const char* GAME_ADDON_GetTypeMinVersion(int type);
++#endif
++}
++
++/* Data-driven registry.  The IDs are the only platform-specific data here;
++ * adding an add-on does not require another branch in the loader. */
++struct BuiltinAddonEntry
++{
++  const char* id;
++  ADDON_STATUS (*create)(void*);
++  const char* (*getTypeVersion)(int);
++  const char* (*getTypeMinVersion)(int);
++};
++
++inline const BuiltinAddonEntry* FindBuiltinAddon(const std::string& addonId)
++{
++  static const BuiltinAddonEntry entries[] = {
++#if defined(PS4_BUILTIN_PVR)
++      {"pvr.iptvsimple", &ADDON_Create, &ADDON_GetTypeVersion, &ADDON_GetTypeMinVersion},
++#endif
++#if defined(PS4_BUILTIN_GAME)
++      {"game.libretro", &GAME_ADDON_Create, &GAME_ADDON_GetTypeVersion,
++       &GAME_ADDON_GetTypeMinVersion},
++#endif
++      {nullptr, nullptr, nullptr, nullptr},
++  };
++
++  for (const auto& entry : entries)
++  {
++    if (!entry.id)
++      break;
++    if (addonId == entry.id)
++      return &entry;
++  }
++
++#if defined(PS4_BUILTIN_GAME)
++  /* The core add-ons are metadata for the single game.libretro client. */
++  if (addonId.rfind("game.libretro.", 0) == 0)
++    return FindBuiltinAddon("game.libretro");
++#endif
++
++  return nullptr;
 +}
 +#endif
 +
  class DllAddonInterface
  {
  public:
-@@ -21,6 +34,16 @@ public:
+@@ -21,6 +85,16 @@ public:
  
  class DllAddon : public DllDynamic, public DllAddonInterface
  {
 +#if defined(TARGET_PS4)
 +public:
-+  void SetBuiltinFunctions()
++  void SetBuiltinFunctions(const BuiltinAddonEntry& entry)
 +  {
-+    m_Create = &ADDON_Create;
-+    m_GetAddonTypeVersion = &ADDON_GetTypeVersion;
-+    m_GetAddonTypeMinVersion = &ADDON_GetTypeMinVersion;
++    m_Create = entry.create;
++    m_GetAddonTypeVersion = entry.getTypeVersion;
++    m_GetAddonTypeMinVersion = entry.getTypeMinVersion;
 +  }
 +#endif
 +
    DECLARE_DLL_WRAPPER_TEMPLATE(DllAddon)
    DEFINE_METHOD1(ADDON_STATUS, Create, (void* p1))
    DEFINE_METHOD1(const char*, GetAddonTypeVersion, (int p1))
+diff --git a/xbmc/addons/kodi-dev-kit/include/kodi/AddonBase.h b/xbmc/addons/kodi-dev-kit/include/kodi/AddonBase.h
+index 607ddf3789..9038d35e1a 100644
+--- a/xbmc/addons/kodi-dev-kit/include/kodi/AddonBase.h
++++ b/xbmc/addons/kodi-dev-kit/include/kodi/AddonBase.h
+@@ -1049,7 +1049,13 @@ private:
+   {
+     CAddonBase* base = static_cast<CAddonBase*>(hdl);
+ 
+-    if (CPrivateBase::m_interface->globalSingleInstance == nullptr && instance->hdl != base)
++    /* Single-instance add-ons such as game.libretro use the add-on object
++     * itself as the instance.  The host must only notify destroy_instance;
++     * ADDONBASE_Destroy deletes that object once.  Deleting it here too is
++     * the double free seen when a game session closes. */
++    const bool singleObject =
++        CPrivateBase::m_interface->globalSingleInstance == instance->hdl;
++    if (!singleObject && instance->hdl != base)
+     {
+       IInstanceInfo instanceInfo(instance);
+       base->DestroyInstance(instanceInfo, instance->hdl);
+@@ -1958,6 +1964,23 @@ inline void ATTR_DLL_LOCAL Log(const ADDON_LOG loglevel, const char* format, ...
+ {
+   using namespace kodi::addon;
+ 
++  if (!format)
++    return;
++
++  /* Built-in game cores can log before their own ADDON_Create() initialized
++   * CPrivateBase::m_interface.  Do not dereference a null interface: fall
++   * back to stderr so the core can continue. */
++  if (!CPrivateBase::m_interface || !CPrivateBase::m_interface->toKodi ||
++      !CPrivateBase::m_interface->toKodi->addon_log_msg)
++  {
++    va_list fallbackArgs;
++    va_start(fallbackArgs, format);
++    vfprintf(stderr, format, fallbackArgs);
++    va_end(fallbackArgs);
++    fputc('\n', stderr);
++    return;
++  }
++
+   va_list args;
+   va_start(args, format);
+   const std::string str = kodi::tools::StringUtils::FormatV(format, args);
+diff --git a/xbmc/addons/kodi-dev-kit/include/kodi/addon-instance/Game.h b/xbmc/addons/kodi-dev-kit/include/kodi/addon-instance/Game.h
+index 99565f9e7c..6a94c2d638 100644
+--- a/xbmc/addons/kodi-dev-kit/include/kodi/addon-instance/Game.h
++++ b/xbmc/addons/kodi-dev-kit/include/kodi/addon-instance/Game.h
+@@ -173,7 +173,14 @@ public:
+   //============================================================================
+   /// @brief Destructor
+   ///
+-  ~CInstanceGame() override = default;
++  ~CInstanceGame() override
++  {
++    /* Single-instance add-ons keep the instance in the add-on object.  Clear
++     * the shared pointer while that object is being destroyed, not from the
++     * host before destroy_instance (which made the base delete it twice). */
++    if (CPrivateBase::m_interface->globalSingleInstance == this)
++      CPrivateBase::m_interface->globalSingleInstance = nullptr;
++  }
+   //----------------------------------------------------------------------------
+ 
+   //============================================================================
+diff --git a/xbmc/addons/kodi-dev-kit/include/kodi/tools/StringUtils.h b/xbmc/addons/kodi-dev-kit/include/kodi/tools/StringUtils.h
+index 7a2101fb78..baf8bdebb7 100644
+--- a/xbmc/addons/kodi-dev-kit/include/kodi/tools/StringUtils.h
++++ b/xbmc/addons/kodi-dev-kit/include/kodi/tools/StringUtils.h
+@@ -19,6 +19,7 @@
+ #include <cassert>
+ #include <cinttypes>
+ #include <cmath>
++#include <cstdlib>
+ #include <cstdarg>
+ #include <cstring>
+ #include <iomanip>
+@@ -2938,7 +2939,7 @@ public:
+                                                 TIME_FORMAT format = TIME_FORMAT_GUESS)
+   {
+     const bool isNegative = seconds < 0;
+-    seconds = std::abs(seconds);
++    seconds = std::labs(seconds);
+ 
+     std::string strHMS;
+     if (format == TIME_FORMAT_SECS)
 diff --git a/xbmc/application/Application.cpp b/xbmc/application/Application.cpp
-index 566ad1c04d..f340d6d988 100644
+index 566ad1c04d..90e0ecd1e8 100644
 --- a/xbmc/application/Application.cpp
 +++ b/xbmc/application/Application.cpp
-@@ -28,6 +28,15 @@
+@@ -28,6 +28,16 @@
  #include "TextureCache.h"
  #include "URL.h"
  #include "Util.h"
@@ -1023,6 +1745,7 @@ index 566ad1c04d..f340d6d988 100644
 +#if defined(TARGET_PS4)
 +#include "platform/ps4/PS4AllocTrace.h"
 +#include "platform/ps4/PS4MemCanary.h"
++#include "platform/ps4/PS4Runtime.h"
 +
 +extern "C" uint64_t glShimGetGmemFreeKB(void);
 +/* OpenSSL's x86-64 assembly dispatch reads this vector at call time. */
@@ -1031,7 +1754,7 @@ index 566ad1c04d..f340d6d988 100644
  #include "addons/AddonManager.h"
  #include "addons/AddonSystemSettings.h"
  #include "addons/RepositoryUpdater.h"
-@@ -61,6 +70,7 @@
+@@ -61,6 +71,7 @@
  #include "filesystem/Directory.h"
  #include "filesystem/DirectoryCache.h"
  #include "filesystem/DllLibCurl.h"
@@ -1039,7 +1762,7 @@ index 566ad1c04d..f340d6d988 100644
  #include "filesystem/File.h"
  #include "music/MusicFileItemClassify.h"
  #include "network/DNSNameCache.h"
-@@ -182,8 +192,11 @@
+@@ -182,8 +193,11 @@
  #include <chrono>
  #include <cmath>
  #include <cstdint>
@@ -1051,7 +1774,7 @@ index 566ad1c04d..f340d6d988 100644
  
  #include <tinyxml.h>
  
-@@ -257,6 +270,79 @@ extern "C" void __stdcall init_emu_environ();
+@@ -257,6 +271,79 @@ extern "C" void __stdcall init_emu_environ();
  extern "C" void __stdcall update_emu_environ();
  extern "C" void __stdcall cleanup_emu_environ();
  
@@ -1131,7 +1854,25 @@ index 566ad1c04d..f340d6d988 100644
  bool CApplication::Create()
  {
    m_bStop = false;
-@@ -415,6 +501,9 @@ bool CApplication::Create()
+@@ -307,6 +394,17 @@ bool CApplication::Create()
+   CDirectory::Create("special://logpath");
+   CServiceBroker::GetLogging().Initialize(CSpecialProtocol::TranslatePath("special://logpath"));
+ 
++#if defined(TARGET_PS4)
++  /* The runtime used to start in platform InitStageOne, before the logger
++   * existed.  A failure there produced no kodi.log at all.  Start it here
++   * instead; the heap is lazy and keeps the same allocator behaviour. */
++  PS4RuntimeBootTrace("create-after-logging");
++  PS4RuntimeStart();
++  PS4MemCanaryStart();
++  PS4RuntimeLogProfile();
++  PS4RuntimeBootTrace("runtime-started");
++#endif
++
+ #ifdef TARGET_POSIX //! @todo Win32 has no special://home/ mapping by default, so we
+   //!       must create these here. Ideally this should be using special://home/ and
+   //!      be platform agnostic (i.e. unify the InitDirectories*() functions)
+@@ -415,6 +513,9 @@ bool CApplication::Create()
    CUtil::InitRandomSeed();
  
    m_lastRenderTime = std::chrono::steady_clock::now();
@@ -1141,7 +1882,7 @@ index 566ad1c04d..f340d6d988 100644
    return true;
  }
  
-@@ -565,6 +654,20 @@ bool CApplication::InitWindow(RESOLUTION res)
+@@ -565,6 +666,20 @@ bool CApplication::InitWindow(RESOLUTION res)
  
  bool CApplication::Initialize()
  {
@@ -1162,7 +1903,7 @@ index 566ad1c04d..f340d6d988 100644
    m_pActiveAE->Start();
    // restore AE's previous volume state
  
-@@ -632,6 +735,9 @@ bool CApplication::Initialize()
+@@ -632,6 +747,9 @@ bool CApplication::Initialize()
        ++iDots;
    }
    CServiceBroker::GetRenderSystem()->ShowSplash("");
@@ -1172,7 +1913,7 @@ index 566ad1c04d..f340d6d988 100644
  
    if (!allDatabasesInitialized)
    {
-@@ -797,7 +903,13 @@ bool CApplication::Initialize()
+@@ -797,7 +915,13 @@ bool CApplication::Initialize()
        // activate the configured start window
        auto skin = CServiceBroker::GetGUI()->GetSkinInfo();
        int firstWindow = skin ? skin->GetFirstWindow() : WINDOW_HOME;
@@ -1186,7 +1927,7 @@ index 566ad1c04d..f340d6d988 100644
  
        if (CServiceBroker::GetGUI()->GetWindowManager().IsWindowActive(WINDOW_STARTUP_ANIM))
        {
-@@ -845,6 +957,9 @@ bool CApplication::Initialize()
+@@ -845,6 +969,9 @@ bool CApplication::Initialize()
      CGUIMessage msg(GUI_MSG_NOTIFY_ALL, 0, 0, GUI_MSG_UI_READY);
      CServiceBroker::GetGUI()->GetWindowManager().SendThreadMessage(msg);
    }
@@ -1196,7 +1937,7 @@ index 566ad1c04d..f340d6d988 100644
  
    return true;
  }
-@@ -2162,6 +2277,10 @@ bool CApplication::PlayFile(CFileItem item, const std::string& player, bool bRes
+@@ -2162,6 +2289,10 @@ bool CApplication::PlayFile(CFileItem item, const std::string& player, bool bRes
        dMsgCount > 0)
      CLog::LogF(LOGDEBUG, "Ignored {} playback thread messages", dMsgCount);
  
@@ -1207,7 +1948,7 @@ index 566ad1c04d..f340d6d988 100644
    appPlayer->OpenFile(resolvedItem, appPlay.GetPlayerOptions(),
                        m_ServiceManager->GetPlayerCoreFactory(), appPlay.GetResolvedPlayer(), *this);
  
-@@ -2530,6 +2649,110 @@ void CApplication::ProcessSlow()
+@@ -2530,6 +2661,127 @@ void CApplication::ProcessSlow()
  
    CServiceBroker::GetGUI()->GetTextureManager().FreeUnusedTextures(5000);
  
@@ -1220,26 +1961,28 @@ index 566ad1c04d..f340d6d988 100644
 +   * after ProcessSlow, and the 0.1.1q SIGSEGV (ExceptionCode 11) followed
 +   * the immediate cleanup by one second.  Threshold and behaviour are
 +   * generic; override with PS4_MEMORY_GUARD_MB or
-+   * /data/kodi-ps4/memory-guard-mb (64..1024 MB). */
++   * /data/kodi-ps4/memory-guard-mb (16..1024 MB). */
 +  {
 +    static const uint64_t guardThreshold = []()
 +    {
 +      /* The guard is a safety net for genuinely low memory, not a periodic
-+       * cleanup: with flex ~141 MB (healthy) a 160 MB threshold freed the
-+       * channel icons on every pass and raced the GUI/GPU.  96 MB only fires
-+       * when the flexible pool is actually low.  Override with
-+       * PS4_MEMORY_GUARD_MB or /data/kodi-ps4/memory-guard-mb. */
-+      int megabytes = 96;
++       * cleanup: 96 MB on a 174 MB pool fired while the libc heap was simply
++       * holding its working set, and it repeatedly freed textures without
++       * recovering any flexible pages.  48 MB sits above the 32 MB critical
++       * mark and the 64 MB bulk-routing floor, so it only runs when the pool
++       * is actually short.  Override with PS4_MEMORY_GUARD_MB or
++       * /data/kodi-ps4/memory-guard-mb. */
++      int megabytes = 48;
 +      if (const char* env = getenv("PS4_MEMORY_GUARD_MB"))
 +      {
 +        const int value = atoi(env);
-+        if (value >= 64 && value <= 1024)
++        if (value >= 16 && value <= 1024)
 +          megabytes = value;
 +      }
 +      else if (FILE* file = fopen("/data/kodi-ps4/memory-guard-mb", "r"))
 +      {
 +        int value = 0;
-+        if (fscanf(file, "%d", &value) == 1 && value >= 64 && value <= 1024)
++        if (fscanf(file, "%d", &value) == 1 && value >= 16 && value <= 1024)
 +          megabytes = value;
 +        fclose(file);
 +      }
@@ -1249,7 +1992,7 @@ index 566ad1c04d..f340d6d988 100644
 +    static int64_t lastGuardMs = 0;
 +    /* steady_clock tracks CPU time on Orbis, not wall time; use the same
 +     * CLOCK_MONOTONIC_RAW source as the rest of the port. */
-+    const int64_t nowMs = CurrentHostCounter() / 1000;
++    const int64_t nowMs = CurrentHostCounter() / (CurrentHostFrequency() / 1000);
 +    const uint64_t flexible = KODI::MEMORY::GetAvailableFlexibleMemorySize();
 +    const uint64_t direct = KODI::MEMORY::GetAvailableDirectMemorySize();
 +    if (flexible > 0 && flexible < guardThreshold && nowMs - lastGuardMs > 2000)
@@ -1275,11 +2018,26 @@ index 566ad1c04d..f340d6d988 100644
 +      PS4MemCanaryLog("guard-textures-before");
 +      CServiceBroker::GetGUI()->GetTextureManager().FreeUnusedTextures(5000);
 +      PS4MemCanaryLog("guard-textures-after");
++      PS4MemCanaryLog("guard-windows-before");
++      PS4MemoryReleaseInactiveWindows();
++      PS4MemCanaryLog("guard-windows-after");
 +#else
 +      CServiceBroker::GetGUI()->GetTextureManager().FreeUnusedTextures(5000);
 +#endif
 +#if defined(TARGET_PS4)
 +      PS4MemCanaryLog("guard-after");
++      /* F1.2: under critical pressure (32 MB) also drop the PVR logo cache
++       * and return empty direct segments.  This runs on the GUI thread and
++       * keeps the active window/textures; normal pressure (48 MB) only
++       * frees unused GUI textures.  Cooldown avoids churn while the user is
++       * navigating a heavy window. */
++      static int64_t lastCriticalMs = 0;
++      if (flexible > 0 && flexible < 32ULL * 1024ULL * 1024ULL &&
++          nowMs - lastCriticalMs > 10000)
++      {
++        lastCriticalMs = nowMs;
++        PS4RuntimeReclaim("guard-critical");
++      }
 +#endif
 +    }
 +  }
@@ -1292,7 +2050,7 @@ index 566ad1c04d..f340d6d988 100644
 +   * the submitted frame, so this is safe now. */
 +  {
 +    static int64_t lastGnmGuardMs = 0;
-+    const int64_t nowMs = CurrentHostCounter() / 1000;
++    const int64_t nowMs = CurrentHostCounter() / (CurrentHostFrequency() / 1000);
 +    const uint64_t gmemFreeKB = glShimGetGmemFreeKB();
 +    constexpr uint64_t kGnmGuardFreeKB = 16ULL * 1024ULL;
 +    if (gmemFreeKB > 0 && gmemFreeKB < kGnmGuardFreeKB &&
@@ -1318,6 +2076,38 @@ index 566ad1c04d..f340d6d988 100644
  #ifdef HAS_OPTICAL_DRIVE
    // checks whats in the DVD drive and tries to autostart the content (xbox games, dvd, cdda, avi files...)
    if (!appPlayer->IsPlayingVideo())
+diff --git a/xbmc/application/ApplicationMessageHandling.cpp b/xbmc/application/ApplicationMessageHandling.cpp
+index e18f4c7104..e6ae7e6f53 100644
+--- a/xbmc/application/ApplicationMessageHandling.cpp
++++ b/xbmc/application/ApplicationMessageHandling.cpp
+@@ -822,7 +822,14 @@ bool CApplicationMessageHandling::OnMessage(const CGUIMessage& message)
+     case GUI_MSG_PLAYBACK_ERROR:
+       // The slideshow skips a video that won't play
+       if (!CServiceBroker::GetGUI()->GetWindowManager().IsWindowActive(WINDOW_SLIDESHOW))
++      {
++        /* The failed player may still be flagged as rendering the video
++         * layer while the error dialog opens.  Clear it and force a repaint
++         * so the modal is not skipped/covered by a black video frame. */
++        CServiceBroker::GetDataCacheCore().SetVideoRender(false);
++        CServiceBroker::GetGUI()->GetWindowManager().MarkDirty();
+         MESSAGING::HELPERS::ShowOKDialogText(CVariant{16026}, CVariant{16027});
++      }
+       return true;
+ 
+     case GUI_MSG_PLAYLISTPLAYER_STARTED:
+diff --git a/xbmc/application/ApplicationVolumeHandling.cpp b/xbmc/application/ApplicationVolumeHandling.cpp
+index b380e03944..a5bb02e519 100644
+--- a/xbmc/application/ApplicationVolumeHandling.cpp
++++ b/xbmc/application/ApplicationVolumeHandling.cpp
+@@ -200,7 +200,7 @@ bool CApplicationVolumeHandling::OnSettingChanged(const CSetting& setting)
+     const float gain{static_cast<float>(static_cast<const CSettingNumber&>(setting).GetValue())};
+ 
+     // 0 dB gain value needs to be exactly 0 to avoid unwanted sign flips
+-    if (gain != 0.0f && (std::abs(gain) < 0.01f))
++    if (gain != 0.0f && (std::fabs(gain) < 0.01f))
+     {
+       CServiceBroker::GetSettingsComponent()->GetSettings()->SetNumber(settingId, 0.0);
+       return true;
 diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
 index 20d709106f..c011c7608c 100644
 --- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
@@ -1413,6 +2203,71 @@ index 20d709106f..c011c7608c 100644
      {
        stream->m_syncState = CAESyncInfo::AESyncState::SYNC_INSYNC;
        stream->m_syncError.Flush(1000ms);
+diff --git a/xbmc/cores/DllLoader/SoLoader.cpp b/xbmc/cores/DllLoader/SoLoader.cpp
+index 08eef20917..9442dea71e 100644
+--- a/xbmc/cores/DllLoader/SoLoader.cpp
++++ b/xbmc/cores/DllLoader/SoLoader.cpp
+@@ -111,6 +111,11 @@ bool SoLoader::PerformLoad(const std::string& libPath)
+   const int flags = RTLD_LAZY;
+   m_soHandle = dlopen(libPath.c_str(), flags);
+   if (m_soHandle == nullptr)
+-    CLog::Log(LOGERROR, "Unable to load {}, reason: {}", libPath, dlerror());
++  {
++    /* The Orbis stub can return a null dlerror(); fmt would throw on it. */
++    const char* error = dlerror();
++    CLog::Log(LOGERROR, "Unable to load {}, reason: {}", libPath,
++              error != nullptr ? error : "dynamic loading unavailable");
++  }
+   return m_soHandle != nullptr;
+ }
+diff --git a/xbmc/cores/RetroPlayer/playback/GameLoop.cpp b/xbmc/cores/RetroPlayer/playback/GameLoop.cpp
+index ef4122a91a..cef945f271 100644
+--- a/xbmc/cores/RetroPlayer/playback/GameLoop.cpp
++++ b/xbmc/cores/RetroPlayer/playback/GameLoop.cpp
+@@ -204,7 +204,7 @@ bool CGameLoop::PaceToDisplay()
+ 
+   const double refreshRate = 1s / std::chrono::duration<double>(interval);
+   const double rate = refreshRate / m_fps.load();
+-  if (std::abs(rate - 1.0) > m_displayPacing->MaxRateDifference())
++  if (std::fabs(rate - 1.0) > m_displayPacing->MaxRateDifference())
+   {
+     if (PacingChanged(PacingState::RATE_TOO_FAR))
+       CLog::Log(LOGINFO,
+@@ -291,7 +291,7 @@ std::chrono::microseconds CGameLoop::FrameTimeUs() const
+ {
+   // Calculate the duration of one frame in microseconds based on the FPS and
+   // speed factor
+-  const double factor = m_loopSpeedFactor != 0.0 ? std::abs(m_loopSpeedFactor) : 1.0;
++  const double factor = m_loopSpeedFactor != 0.0 ? std::fabs(m_loopSpeedFactor) : 1.0;
+   return std::chrono::duration_cast<std::chrono::microseconds>(1s / m_fps.load() / factor);
+ }
+ 
+diff --git a/xbmc/cores/RetroPlayer/shaders/ShaderPreset.cpp b/xbmc/cores/RetroPlayer/shaders/ShaderPreset.cpp
+index 27c294e86e..a3d7558b9d 100644
+--- a/xbmc/cores/RetroPlayer/shaders/ShaderPreset.cpp
++++ b/xbmc/cores/RetroPlayer/shaders/ShaderPreset.cpp
+@@ -73,7 +73,7 @@ bool CShaderPreset::RenderUpdate(IShaderTexture& sourceTexture, IShaderTexture&
+   m_context.SetScissors(viewPort);
+ 
+   // Frames played in reverse still pass
+-  m_frameCount += static_cast<float>(std::abs(m_speed));
++  m_frameCount += static_cast<float>(std::fabs(m_speed));
+   return true;
+ }
+ 
+diff --git a/xbmc/cores/RetroPlayer/streams/RetroPlayerAudio.cpp b/xbmc/cores/RetroPlayer/streams/RetroPlayerAudio.cpp
+index db53f6e51f..bd5da04312 100644
+--- a/xbmc/cores/RetroPlayer/streams/RetroPlayerAudio.cpp
++++ b/xbmc/cores/RetroPlayer/streams/RetroPlayerAudio.cpp
+@@ -253,7 +253,7 @@ void CRetroPlayerAudio::UpdateResampleRatio(double packetSecs, double delaySecs)
+   CDisplayPacing& displayPacing = m_processInfo.GetDisplayPacing();
+   displayPacing.SetDriftCorrection(correction);
+   const double ratio = (1.0 + correction) / displayPacing.PlaybackRate();
+-  if (std::abs(ratio - m_resampleRatio) > MIN_RATIO_CHANGE)
++  if (std::fabs(ratio - m_resampleRatio) > MIN_RATIO_CHANGE)
+   {
+     m_pAudioStream->SetResampleRatio(ratio);
+     m_resampleRatio = ratio;
 diff --git a/xbmc/cores/VideoPlayer/CMakeLists.txt b/xbmc/cores/VideoPlayer/CMakeLists.txt
 index 4c1c7d2053..5804195429 100644
 --- a/xbmc/cores/VideoPlayer/CMakeLists.txt
@@ -1425,11 +2280,43 @@ index 4c1c7d2053..5804195429 100644
              VideoPlayerVideo.h
              VideoReferenceClock.h
              Interface/StreamInfo.h
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Overlay/DVDOverlay.h b/xbmc/cores/VideoPlayer/DVDCodecs/Overlay/DVDOverlay.h
+index d240e7e792..604d187d4b 100644
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Overlay/DVDOverlay.h
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Overlay/DVDOverlay.h
+@@ -9,6 +9,7 @@
+ #pragma once
+ 
+ #include <memory>
++#include <cmath>
+ #include <stdexcept>
+ #include <vector>
+ 
+@@ -68,8 +69,8 @@ public:
+   bool operator==(const CDVDOverlay& other) const
+   {
+     constexpr double epsilon{0.1};
+-    return std::abs(iPTSStartTime - other.iPTSStartTime) < epsilon &&
+-           std::abs(iPTSStopTime - other.iPTSStopTime) < epsilon && bForced == other.bForced &&
++    return std::fabs(iPTSStartTime - other.iPTSStartTime) < epsilon &&
++           std::fabs(iPTSStopTime - other.iPTSStopTime) < epsilon && bForced == other.bForced &&
+            replace == other.replace &&
+            m_overlayContainerFlushable == other.m_overlayContainerFlushable;
+   }
 diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecFFmpeg.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecFFmpeg.cpp
-index 34ba54ec42..f584b5092b 100644
+index 34ba54ec42..162fe49281 100644
 --- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecFFmpeg.cpp
 +++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecFFmpeg.cpp
-@@ -31,6 +31,12 @@
+@@ -7,6 +7,8 @@
+  */
+ 
+ #include "DVDVideoCodecFFmpeg.h"
++#include <cstdlib>
++#include <cmath>
+ 
+ #include "DVDCodecs/DVDCodecs.h"
+ #include "DVDCodecs/DVDFactoryCodec.h"
+@@ -31,6 +33,12 @@
  #include <iterator>
  #include <memory>
  #include <mutex>
@@ -1442,7 +2329,7 @@ index 34ba54ec42..f584b5092b 100644
  
  extern "C" {
  #include <libavcodec/defs.h>
-@@ -47,9 +53,12 @@ extern "C" {
+@@ -47,9 +55,12 @@ extern "C" {
  #define RINT(x) ((x) >= 0 ? ((int)((x) + 0.5)) : ((int)((x) - 0.5)))
  #else
  #include <math.h>
@@ -1455,7 +2342,16 @@ index 34ba54ec42..f584b5092b 100644
  enum DecoderState
  {
    STATE_NONE,
-@@ -365,6 +374,22 @@ bool CDVDVideoCodecFFmpeg::Open(CDVDStreamInfo &hints, CDVDCodecOptions &options
+@@ -235,7 +246,7 @@ void CDVDVideoCodecFFmpeg::CDropControl::Process(int64_t pts, bool drop)
+   }
+   else if (m_state == VALID && !drop)
+   {
+-    if (std::abs(pts - m_lastPTS - m_diffPTS) > m_diffPTS * 0.2)
++    if (std::llabs(pts - m_lastPTS - m_diffPTS) > m_diffPTS * 0.2)
+     {
+       m_count++;
+       if (m_count > 5)
+@@ -365,6 +376,22 @@ bool CDVDVideoCodecFFmpeg::Open(CDVDStreamInfo &hints, CDVDCodecOptions &options
        !(hints.codecOptions & CODEC_FORCE_SOFTWARE))
      pCodec = avcodec_find_decoder_by_name("av1");
  
@@ -1478,7 +2374,7 @@ index 34ba54ec42..f584b5092b 100644
    if (!pCodec)
      pCodec = avcodec_find_decoder(hints.codec);
  
-@@ -402,6 +427,19 @@ bool CDVDVideoCodecFFmpeg::Open(CDVDStreamInfo &hints, CDVDCodecOptions &options
+@@ -402,6 +429,19 @@ bool CDVDVideoCodecFFmpeg::Open(CDVDStreamInfo &hints, CDVDCodecOptions &options
      {
        int num_threads = CServiceBroker::GetCPUInfo()->GetCPUCount() * 3 / 2;
        num_threads = std::max(1, std::min(num_threads, 16));
@@ -1498,7 +2394,7 @@ index 34ba54ec42..f584b5092b 100644
        m_pCodecContext->thread_count = num_threads;
        m_decoderState = STATE_SW_MULTI;
        CLog::Log(LOGDEBUG, "CDVDVideoCodecFFmpeg - open frame threaded with {} threads",
-@@ -442,7 +480,37 @@ bool CDVDVideoCodecFFmpeg::Open(CDVDStreamInfo &hints, CDVDCodecOptions &options
+@@ -442,7 +482,47 @@ bool CDVDVideoCodecFFmpeg::Open(CDVDStreamInfo &hints, CDVDCodecOptions &options
      av_opt_set(m_pCodecContext, it->m_name.c_str(), it->m_value.c_str(), 0);
    }
  
@@ -1516,11 +2412,21 @@ index 34ba54ec42..f584b5092b 100644
 +    }
 +    pipeline = std::max(1, std::min(pipeline, 4));
 +
-+    int fixSps = 0;
++    /* Videodec2 can open a live H.264 stream and never output a frame when
++     * the SPS declares a deep DPB (num_ref_frames > 1): audio plays, video
++     * stays on the last/black frame.  Rewriting num_ref_frames to 1, as
++     * Moonlight-ps4 does, is the default.  The marker without suffix can
++     * force 0/1; the -off marker restores the raw SPS. */
++    int fixSps = 1;
++    if (std::FILE* f = std::fopen("/data/kodi-ps4/videodec2-sps-off", "r"))
++    {
++      fixSps = 0;
++      std::fclose(f);
++    }
 +    if (std::FILE* f = std::fopen("/data/kodi-ps4/videodec2-sps", "r"))
 +    {
 +      if (std::fscanf(f, "%d", &fixSps) != 1)
-+        fixSps = 0;
++        fixSps = 1;
 +      std::fclose(f);
 +    }
 +
@@ -1537,7 +2443,7 @@ index 34ba54ec42..f584b5092b 100644
    {
      CLog::Log(LOGDEBUG,"CDVDVideoCodecFFmpeg::Open() Unable to open codec");
      avcodec_free_context(&m_pCodecContext);
-@@ -639,6 +707,10 @@ bool CDVDVideoCodecFFmpeg::AddData(const DemuxPacket &packet)
+@@ -639,6 +719,10 @@ bool CDVDVideoCodecFFmpeg::AddData(const DemuxPacket &packet)
    }
  
    int ret = avcodec_send_packet(m_pCodecContext, avpkt);
@@ -1548,7 +2454,20 @@ index 34ba54ec42..f584b5092b 100644
  
    //! @todo: properly handle avpkt side_data. this works around our improper use of the side_data
    // as we pass pointers to ffmpeg allocated memory for the side_data. we should really be allocating
-@@ -745,6 +817,13 @@ CDVDVideoCodec::VCReturn CDVDVideoCodecFFmpeg::GetPicture(VideoPicture* pVideoPi
+@@ -677,6 +761,12 @@ bool CDVDVideoCodecFFmpeg::AddData(const DemuxPacket &packet)
+ 
+ CDVDVideoCodec::VCReturn CDVDVideoCodecFFmpeg::GetPicture(VideoPicture* pVideoPicture)
+ {
++  /* A failed Open() frees m_pCodecContext.  The video thread can still call
++   * GetPicture() if the previous decoder had m_startedInput set; without
++   * this guard FFmpeg dereferences a null/freed context (PS4 CE-34878). */
++  if (!m_pCodecContext)
++    return VC_ERROR;
++
+   if (!m_startedInput)
+   {
+     return VC_BUFFER;
+@@ -745,6 +835,13 @@ CDVDVideoCodec::VCReturn CDVDVideoCodecFFmpeg::GetPicture(VideoPicture* pVideoPi
    }
  
    int ret = avcodec_receive_frame(m_pCodecContext, m_pDecodedFrame);
@@ -1562,7 +2481,7 @@ index 34ba54ec42..f584b5092b 100644
  
    if (m_decoderState == STATE_HW_FAILED && !m_pHardware)
      return VC_REOPEN;
-@@ -969,6 +1048,19 @@ bool CDVDVideoCodecFFmpeg::SetPictureParams(VideoPicture* pVideoPicture)
+@@ -969,6 +1066,19 @@ bool CDVDVideoCodecFFmpeg::SetPictureParams(VideoPicture* pVideoPicture)
      m_postProc->Process(pVideoPicture);
    }
  
@@ -1582,6 +2501,45 @@ index 34ba54ec42..f584b5092b 100644
    return true;
  }
  
+@@ -981,6 +1091,8 @@ void CDVDVideoCodecFFmpeg::Reset()
+   m_skippedDeint = 0;
+   m_droppedFrames = 0;
+   m_eof = false;
++  if (!m_pCodecContext)
++    return;
+   m_iLastKeyframe = m_pCodecContext->has_b_frames;
+   avcodec_flush_buffers(m_pCodecContext);
+   av_frame_unref(m_pFrame);
+@@ -1016,6 +1128,8 @@ CDVDVideoCodec::VCReturn CDVDVideoCodecFFmpeg::HandleHwFatal()
+ 
+ bool CDVDVideoCodecFFmpeg::GetPictureCommon(VideoPicture* pVideoPicture)
+ {
++  if (!m_pCodecContext)
++    return false;
+   if (!m_pFrame)
+     return false;
+ 
+diff --git a/xbmc/cores/VideoPlayer/DVDDemuxers/DVDDemuxClient.cpp b/xbmc/cores/VideoPlayer/DVDDemuxers/DVDDemuxClient.cpp
+index e14a6ba094..51263d4213 100644
+--- a/xbmc/cores/VideoPlayer/DVDDemuxers/DVDDemuxClient.cpp
++++ b/xbmc/cores/VideoPlayer/DVDDemuxers/DVDDemuxClient.cpp
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include "DVDDemuxClient.h"
++#include <cmath>
+ 
+ #include "DVDDemuxUtils.h"
+ #include "DVDInputStreams/DVDInputStream.h"
+@@ -281,7 +282,7 @@ bool CDVDDemuxClient::ParsePacket(DemuxPacket* pkt)
+           double fAspect =
+               (av_q2d(stream->m_context->sample_aspect_ratio) * stream->m_context->width) /
+               stream->m_context->height;
+-          if (abs(fAspect - stv->fAspect) > 0.001 && fAspect >= 0.001)
++          if (std::fabs(fAspect - stv->fAspect) > 0.001 && fAspect >= 0.001)
+           {
+             CLog::Log(LOGDEBUG, "CDVDDemuxClient::ParsePacket - ({}) aspect changed from {} to {}",
+                       st->uniqueId, stv->fAspect, fAspect);
 diff --git a/xbmc/cores/VideoPlayer/DVDDemuxers/DVDDemuxFFmpeg.cpp b/xbmc/cores/VideoPlayer/DVDDemuxers/DVDDemuxFFmpeg.cpp
 index 0a528bb20a..75f2ebcfb5 100644
 --- a/xbmc/cores/VideoPlayer/DVDDemuxers/DVDDemuxFFmpeg.cpp
@@ -1709,6 +2667,128 @@ index 0a528bb20a..75f2ebcfb5 100644
  #endif
  
      std::map<std::string, std::string> protocolOptions;
+diff --git a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStream.h b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStream.h
+index 2cf54081af..cdb0f7f056 100644
+--- a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStream.h
++++ b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStream.h
+@@ -16,6 +16,7 @@
+ #include "utils/Geometry.h"
+ #include "video/VideoInfoTag.h"
+ 
++#include <atomic>
+ #include <chrono>
+ #include <cstdint>
+ #include <string>
+@@ -180,7 +181,9 @@ public:
+   virtual std::string GetFileName();
+   virtual CURL GetURL();
+   virtual ENextStream NextStream() { return NEXTSTREAM_NONE; }
+-  virtual void Abort() {}
++  // may be called from another thread; the demuxer stops reading once it's set
++  virtual void Abort() { m_aborted = true; }
++  bool Aborted() const { return m_aborted; }
+   virtual int GetBlockSize() { return 0; }
+   virtual bool CanSeek() { return true; } //! @todo drop this
+   virtual bool CanPause() { return false; }
+@@ -292,4 +295,5 @@ protected:
+   CFileItem m_item;
+   bool m_contentLookup;
+   bool m_realtime;
++  std::atomic_bool m_aborted{false};
+ };
+diff --git a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp
+index a74cc27163..1f08b710db 100644
+--- a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp
++++ b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp
+@@ -86,11 +86,6 @@ CDVDInputStreamBluray::~CDVDInputStreamBluray()
+   Close();
+ }
+ 
+-void CDVDInputStreamBluray::Abort()
+-{
+-  m_aborted = true;
+-}
+-
+ bool CDVDInputStreamBluray::IsEOF()
+ {
+   return false;
+diff --git a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.h b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.h
+index 5a0ebf3d1e..173132ff44 100644
+--- a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.h
++++ b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.h
+@@ -15,7 +15,6 @@
+ #include "filesystem/UDFContext.h"
+ #endif
+ 
+-#include <atomic>
+ #include <chrono>
+ #include <list>
+ #include <memory>
+@@ -67,7 +66,6 @@ public:
+   int Read(uint8_t* buf, int buf_size) override;
+   int ReadBlocks(uint8_t* buf, int lba, int num_blocks);
+   int64_t Seek(int64_t offset, int whence) override;
+-  void Abort() override;
+   bool IsEOF() override;
+   int64_t GetLength() override;
+   int GetBlockSize() override { return 6144; }
+@@ -201,9 +199,6 @@ protected:
+     HOLD_STILL,
+     HOLD_ERROR,
+   } m_hold = HOLD_NONE;
+-  //! Set by Abort() from the thread closing the player. Kept apart from m_hold, which playback
+-  //! events overwrite
+-  std::atomic<bool> m_aborted{false};
+   //! Units libbluray has failed to read since it last returned data
+   unsigned int m_readErrors = 0;
+   BD_EVENT m_event;
+diff --git a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamFFmpeg.cpp b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamFFmpeg.cpp
+index 24d4551016..384d820de2 100644
+--- a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamFFmpeg.cpp
++++ b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamFFmpeg.cpp
+@@ -38,8 +38,6 @@ bool CDVDInputStreamFFmpeg::Open()
+   if (!CDVDInputStream::Open())
+     return false;
+ 
+-  m_aborted = false;
+-
+   if (StringUtils::CompareNoCase(m_item.GetDynPath(), "udp://", 6) == 0 ||
+       StringUtils::CompareNoCase(m_item.GetDynPath(), "rtp://", 6) == 0)
+   {
+diff --git a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamFFmpeg.h b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamFFmpeg.h
+index a3ea4d7ef3..cb8994e7dc 100644
+--- a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamFFmpeg.h
++++ b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamFFmpeg.h
+@@ -24,9 +24,6 @@ public:
+   int64_t GetLength() override;
+   std::string GetFileName() override;
+ 
+-  void  Abort() override { m_aborted = true;  }
+-  bool Aborted() { return m_aborted;  }
+-
+   const CFileItem& GetItem() const { return m_item; }
+ 
+   std::string GetProxyType() const;
+@@ -34,7 +31,4 @@ public:
+   uint16_t GetProxyPort() const;
+   std::string GetProxyUser() const;
+   std::string GetProxyPassword() const;
+-
+-protected:
+-  bool m_aborted = false;
+ };
+diff --git a/xbmc/cores/VideoPlayer/DVDInputStreams/InputStreamMultiSource.cpp b/xbmc/cores/VideoPlayer/DVDInputStreams/InputStreamMultiSource.cpp
+index 9dcbffdf4e..8a19304c3f 100644
+--- a/xbmc/cores/VideoPlayer/DVDInputStreams/InputStreamMultiSource.cpp
++++ b/xbmc/cores/VideoPlayer/DVDInputStreams/InputStreamMultiSource.cpp
+@@ -29,6 +29,7 @@ CInputStreamMultiSource::~CInputStreamMultiSource()
+ 
+ void CInputStreamMultiSource::Abort()
+ {
++  CDVDInputStream::Abort();
+   for (const auto& iter : m_InputStreams)
+     iter->Abort();
+ }
 diff --git a/xbmc/cores/VideoPlayer/Process/ProcessInfo.cpp b/xbmc/cores/VideoPlayer/Process/ProcessInfo.cpp
 index 4b39ffc431..781babd2b7 100644
 --- a/xbmc/cores/VideoPlayer/Process/ProcessInfo.cpp
@@ -1727,10 +2807,19 @@ index 4b39ffc431..781babd2b7 100644
    // The GLES renderer samples full-range YV12 directly (the YUV2RGB matrix
    // applies the range), so keep the decoder from inserting a swscale filter
 diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/VideoPlayer.cpp
-index b97abba3e3..30b6be7851 100644
+index b97abba3e3..e64e1060aa 100644
 --- a/xbmc/cores/VideoPlayer/VideoPlayer.cpp
 +++ b/xbmc/cores/VideoPlayer/VideoPlayer.cpp
-@@ -40,6 +40,7 @@
+@@ -7,6 +7,8 @@
+  */
+ 
+ #include "VideoPlayer.h"
++#include <cstdlib>
++#include <cmath>
+ 
+ #include "DVDCodecs/DVDCodecUtils.h"
+ #include "DVDDemuxers/DVDDemux.h"
+@@ -40,6 +42,7 @@
  #include "cores/VideoPlayer/Process/ProcessInfo.h"
  #include "cores/VideoPlayer/VideoRenderers/RenderManager.h"
  #include "guilib/GUIComponent.h"
@@ -1738,7 +2827,7 @@ index b97abba3e3..30b6be7851 100644
  #include "guilib/StereoscopicsManager.h"
  #include "input/actions/Action.h"
  #include "input/actions/ActionIDs.h"
-@@ -791,6 +792,26 @@ CVideoPlayer::CVideoPlayer(IPlayerCallback& callback)
+@@ -791,6 +794,26 @@ CVideoPlayer::CVideoPlayer(IPlayerCallback& callback)
        CSettings::SETTING_VIDEOPLAYER_QUEUETIMESIZE);
  
    m_messageQueueTimeSize = static_cast<double>(tenthsSeconds) / 10.0;
@@ -1765,7 +2854,7 @@ index b97abba3e3..30b6be7851 100644
  
    m_SkipCommercials = true;
  
-@@ -874,8 +895,12 @@ bool CVideoPlayer::CloseFile(bool reopen)
+@@ -874,8 +897,12 @@ bool CVideoPlayer::CloseFile(bool reopen)
    if(m_pInputStream)
      m_pInputStream->Abort();
  
@@ -1780,7 +2869,7 @@ index b97abba3e3..30b6be7851 100644
    CLog::Log(LOGINFO, "VideoPlayer: waiting for threads to exit");
  
    // wait for the main thread to finish up
-@@ -891,6 +916,14 @@ bool CVideoPlayer::CloseFile(bool reopen)
+@@ -891,6 +918,14 @@ bool CVideoPlayer::CloseFile(bool reopen)
      StopThread();
    }
  
@@ -1795,7 +2884,7 @@ index b97abba3e3..30b6be7851 100644
    m_Edl.Clear();
    CServiceBroker::GetDataCacheCore().Reset();
    m_processInfo->SetDataCache(&CServiceBroker::GetDataCacheCore());
-@@ -1696,8 +1729,11 @@ void CVideoPlayer::Process()
+@@ -1696,8 +1731,11 @@ void CVideoPlayer::Process()
          m_pDemuxer->FillBuffer(fillBuffer);
      }
  
@@ -1809,7 +2898,7 @@ index b97abba3e3..30b6be7851 100644
          (!m_VideoPlayerVideo->AcceptsData() && m_CurrentVideo.id >= 0))
      {
        if (m_playSpeed == DVD_PLAYSPEED_PAUSE &&
-@@ -2152,6 +2188,35 @@ void CVideoPlayer::HandlePlaySpeed()
+@@ -2152,6 +2190,35 @@ void CVideoPlayer::HandlePlaySpeed()
    if (tolerateStall && m_caching != CACHESTATE_DONE)
      SetCaching(CACHESTATE_DONE);
  
@@ -1845,7 +2934,7 @@ index b97abba3e3..30b6be7851 100644
    if (m_caching == CACHESTATE_FULL)
    {
      CacheInfo cache = GetCachingTimes();
-@@ -2180,8 +2245,12 @@ void CVideoPlayer::HandlePlaySpeed()
+@@ -2180,8 +2247,12 @@ void CVideoPlayer::HandlePlaySpeed()
      // audio alone means buffering can end while video hasn't recovered at all
      if (m_pInputStream->IsRealtime())
      {
@@ -1860,7 +2949,7 @@ index b97abba3e3..30b6be7851 100644
  
        if (audioReady && (videoReady || m_cachingTimer.IsTimePast()))
        {
-@@ -2235,12 +2304,15 @@ void CVideoPlayer::HandlePlaySpeed()
+@@ -2235,12 +2306,15 @@ void CVideoPlayer::HandlePlaySpeed()
        {
          if (m_pInputStream->IsRealtime())
          {
@@ -1881,7 +2970,7 @@ index b97abba3e3..30b6be7851 100644
                        m_VideoPlayerAudio->GetLevel(), m_processInfo->GetLevelVQ());
  
              if (m_VideoPlayerAudio->AcceptsData() && m_VideoPlayerVideo->AcceptsData())
-@@ -2272,29 +2344,11 @@ void CVideoPlayer::HandlePlaySpeed()
+@@ -2272,29 +2346,11 @@ void CVideoPlayer::HandlePlaySpeed()
            }
          }
        }
@@ -1916,7 +3005,7 @@ index b97abba3e3..30b6be7851 100644
      }
    }
  
-@@ -2355,7 +2409,17 @@ void CVideoPlayer::HandlePlaySpeed()
+@@ -2355,7 +2411,17 @@ void CVideoPlayer::HandlePlaySpeed()
        else if (m_CurrentAudio.starttime != DVD_NOPTS_VALUE && m_CurrentAudio.packets > 0)
        {
          if (m_pInputStream->IsRealtime())
@@ -1934,7 +3023,7 @@ index b97abba3e3..30b6be7851 100644
          else
            clock = m_CurrentAudio.starttime - m_CurrentAudio.cachetime;
  
-@@ -2437,7 +2501,14 @@ void CVideoPlayer::HandlePlaySpeed()
+@@ -2437,7 +2503,14 @@ void CVideoPlayer::HandlePlaySpeed()
      m_syncStartPtsWait.reset();
  
    // handle ff/rw
@@ -1950,6 +3039,24 @@ index b97abba3e3..30b6be7851 100644
    {
      if (isInMenu)
      {
+@@ -2490,7 +2563,7 @@ void CVideoPlayer::HandlePlaySpeed()
+         {
+           error  = (m_clock.GetClock() - m_SpeedState.lastseekpts) / 1000;
+ 
+-          if (std::abs(error) > 1000 || (m_VideoPlayerVideo->IsRewindStalled() && std::abs(error) > 100))
++          if (std::fabs(error) > 1000 || (m_VideoPlayerVideo->IsRewindStalled() && std::fabs(error) > 100))
+           {
+             CLog::Log(LOGDEBUG, "CVideoPlayer::Process - Seeking to catch up, error was: {:f}",
+                       error);
+@@ -3831,7 +3904,7 @@ void CVideoPlayer::SeekToNearestTarget(Direction direction,
+   {
+     auto bestCandidateIt = std::ranges::min_element(candidates, std::less<>{},
+                                                     [time](const CVideoPlayer::SeekCandidate& c)
+-                                                    { return std::abs(c.targetTime - time); });
++                                                    { return std::llabs(c.targetTime - time); });
+     if (bestCandidateIt != candidates.end())
+     {
+       bestCandidateIt->action();
 diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.h b/xbmc/cores/VideoPlayer/VideoPlayer.h
 index 05a3d546f5..b318bf843e 100644
 --- a/xbmc/cores/VideoPlayer/VideoPlayer.h
@@ -1963,10 +3070,18 @@ index 05a3d546f5..b318bf843e 100644
    std::optional<std::chrono::steady_clock::time_point> m_syncStartPtsWait;
  
 diff --git a/xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp b/xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp
-index b271caa675..6b791c3f88 100644
+index b271caa675..ebe2fe685f 100644
 --- a/xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp
 +++ b/xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp
-@@ -136,10 +136,14 @@ void CVideoPlayerAudio::OpenStream(CDVDStreamInfo& hints, std::unique_ptr<CDVDAu
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include "VideoPlayerAudio.h"
++#include <cmath>
+ 
+ #include "DVDCodecs/Audio/DVDAudioCodec.h"
+ #include "DVDCodecs/DVDFactoryCodec.h"
+@@ -136,10 +137,14 @@ void CVideoPlayerAudio::OpenStream(CDVDStreamInfo& hints, std::unique_ptr<CDVDAu
  
    m_prevsynctype = -1;
    m_synctype = SYNC_DISCON;
@@ -1981,7 +3096,7 @@ index b271caa675..6b791c3f88 100644
  
    if (m_synctype == SYNC_DISCON)
      CLog::LogF(LOGINFO, "Allowing max Out-Of-Sync Value of {} ms", m_disconAdjustTimeMs);
-@@ -488,6 +492,7 @@ bool CVideoPlayerAudio::ProcessDecoderOutput(DVDAudioFrame &audioframe)
+@@ -488,6 +493,7 @@ bool CVideoPlayerAudio::ProcessDecoderOutput(DVDAudioFrame &audioframe)
  
      // if stream switches to realtime, disable pass through
      // or switch to resample
@@ -1989,7 +3104,7 @@ index b271caa675..6b791c3f88 100644
      if (m_processInfo.IsRealtimeStream() && m_synctype != SYNC_RESAMPLE)
      {
        m_synctype = SYNC_RESAMPLE;
-@@ -497,6 +502,7 @@ bool CVideoPlayerAudio::ProcessDecoderOutput(DVDAudioFrame &audioframe)
+@@ -497,6 +503,7 @@ bool CVideoPlayerAudio::ProcessDecoderOutput(DVDAudioFrame &audioframe)
          return false;
        }
      }
@@ -1997,8 +3112,17 @@ index b271caa675..6b791c3f88 100644
  
      // Display reset event has occurred
      // See if we should enable passthrough
+@@ -546,7 +553,7 @@ bool CVideoPlayerAudio::ProcessDecoderOutput(DVDAudioFrame &audioframe)
+   {
+     double syncerror = m_audioSink.GetSyncError();
+ 
+-    if (std::abs(syncerror) > DVD_MSEC_TO_TIME(m_disconAdjustTimeMs))
++    if (std::fabs(syncerror) > DVD_MSEC_TO_TIME(m_disconAdjustTimeMs))
+     {
+       double correction = m_pClock->ErrorAdjust(syncerror, "CVideoPlayerAudio::OutputPacket");
+       if (correction != 0)
 diff --git a/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp b/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp
-index c8f609f4ab..695784521f 100644
+index c8f609f4ab..e2a89385c9 100644
 --- a/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp
 +++ b/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp
 @@ -31,8 +31,14 @@
@@ -2051,10 +3175,12 @@ index c8f609f4ab..695784521f 100644
  
      onlyPrioMsgs = false;
  
-@@ -653,7 +679,18 @@ void CVideoPlayerVideo::UpdatePlayerInfo()
+@@ -653,7 +679,20 @@ void CVideoPlayerVideo::UpdatePlayerInfo()
  
  bool CVideoPlayerVideo::ProcessDecoderOutput(double &frametime, double &pts)
  {
++  if (!m_pVideoCodec)
++    return false;
 +#if defined(TARGET_PS4)
 +  if (m_bStop)
 +    return false;
@@ -2070,7 +3196,7 @@ index c8f609f4ab..695784521f 100644
  
    if (decoderState == CDVDVideoCodec::VC_BUFFER)
    {
-@@ -913,6 +950,16 @@ void CVideoPlayerVideo::ProcessOverlays(const VideoPicture* pSource, double pts)
+@@ -913,6 +952,16 @@ void CVideoPlayerVideo::ProcessOverlays(const VideoPicture* pSource, double pts)
  CVideoPlayerVideo::EOutputState CVideoPlayerVideo::OutputPicture(const VideoPicture* pPicture)
  {
    m_bAbortOutput = false;
@@ -2087,7 +3213,7 @@ index c8f609f4ab..695784521f 100644
  
    if (m_processInfo.GetVideoStereoMode() != pPicture->stereoMode)
    {
-@@ -934,10 +981,22 @@ CVideoPlayerVideo::EOutputState CVideoPlayerVideo::OutputPicture(const VideoPict
+@@ -934,10 +983,22 @@ CVideoPlayerVideo::EOutputState CVideoPlayerVideo::OutputPicture(const VideoPict
    int orientation = sorient != 0 ? (sorient + m_hints.orientation) % 360
                                   : m_hints.orientation;
  
@@ -2114,7 +3240,7 @@ index c8f609f4ab..695784521f 100644
    {
      CLog::Log(LOGERROR, "{} - failed to configure renderer", __FUNCTION__);
      return OUTPUT_ABORT;
-@@ -993,7 +1052,21 @@ CVideoPlayerVideo::EOutputState CVideoPlayerVideo::OutputPicture(const VideoPict
+@@ -993,7 +1054,21 @@ CVideoPlayerVideo::EOutputState CVideoPlayerVideo::OutputPicture(const VideoPict
    // don't wait when going ff
    if (m_speed > DVD_PLAYSPEED_NORMAL)
      maxWaitTime = std::max(timeToDisplay, 0ms);
@@ -2136,7 +3262,7 @@ index c8f609f4ab..695784521f 100644
    if (buffer < 0)
    {
      // The render buffer pool can fill up in trick-play FF, with more new pictures decoded than
-@@ -1019,7 +1092,23 @@ CVideoPlayerVideo::EOutputState CVideoPlayerVideo::OutputPicture(const VideoPict
+@@ -1019,7 +1094,23 @@ CVideoPlayerVideo::EOutputState CVideoPlayerVideo::OutputPicture(const VideoPict
    if (!m_processInfo.Supports(deintMethod))
      deintMethod = m_processInfo.GetDeinterlacingMethodDefault();
  
@@ -2162,10 +3288,30 @@ index c8f609f4ab..695784521f 100644
      m_droppingStats.AddOutputDropGain(pPicture->pts, 1);
      return OUTPUT_DROPPED;
 diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.cpp
-index 0b3b63717e..f46fa25505 100644
+index 0b3b63717e..964d06ff73 100644
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.cpp
 +++ b/xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.cpp
-@@ -388,7 +388,12 @@ EShaderFormat CBaseRenderer::GetShaderFormat()
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include "BaseRenderer.h"
++#include <cmath>
+ 
+ #include "ServiceBroker.h"
+ #include "cores/VideoPlayer/VideoRenderers/RenderFlags.h"
+@@ -173,9 +174,9 @@ void CBaseRenderer::CalcDestRect(float offsetX,
+   newHeight *= zoomAmount;
+ 
+   // if we are less than one pixel off use the complete screen instead
+-  if (std::abs(newWidth - width) < 1.0f)
++  if (std::fabs(newWidth - width) < 1.0f)
+     newWidth = width;
+-  if (std::abs(newHeight - height) < 1.0f)
++  if (std::fabs(newHeight - height) < 1.0f)
+     newHeight = height;
+ 
+   // Centre the movie
+@@ -388,7 +389,12 @@ EShaderFormat CBaseRenderer::GetShaderFormat()
             m_format == AV_PIX_FMT_YUV444P16)
      ret = SHADER_YV12_16;
    else if (m_format == AV_PIX_FMT_NV12)
@@ -2800,10 +3946,18 @@ index 7a66f508cf..e4964a343b 100644
    int m_packedWidth{0};
    int m_packedHeight{0};
 diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
-index 1a09b5a7dc..4a94d415de 100644
+index 1a09b5a7dc..4870b8020f 100644
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
 +++ b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
-@@ -31,8 +31,14 @@
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include "RenderManager.h"
++#include <cmath>
+ 
+ /* to use the same as player */
+ #include "../VideoPlayer/DVDClock.h"
+@@ -31,8 +32,14 @@
  #include <memory>
  #include <mutex>
  
@@ -2818,7 +3972,7 @@ index 1a09b5a7dc..4a94d415de 100644
  void CRenderManager::CClockSync::Reset()
  {
    m_error = 0;
-@@ -88,15 +94,43 @@ void CRenderManager::SetVideoSettings(const CVideoSettings& settings)
+@@ -88,15 +95,43 @@ void CRenderManager::SetVideoSettings(const CVideoSettings& settings)
  
  bool CRenderManager::Configure(const VideoPicture& picture, float fps, unsigned int orientation, int buffers)
  {
@@ -2864,7 +4018,7 @@ index 1a09b5a7dc..4a94d415de 100644
          m_NumberBuffers == buffers && !m_pRenderer->ConfigChanged(picture))
      {
        if (m_fps != fps)
-@@ -115,6 +149,14 @@ bool CRenderManager::Configure(const VideoPicture& picture, float fps, unsigned
+@@ -115,6 +150,14 @@ bool CRenderManager::Configure(const VideoPicture& picture, float fps, unsigned
      }
    }
  
@@ -2879,7 +4033,7 @@ index 1a09b5a7dc..4a94d415de 100644
    CLog::Log(LOGDEBUG,
              "CRenderManager::Configure - change configuration. {}x{}. display: {}x{}. framerate: "
              "{:4.2f}.",
-@@ -180,6 +222,16 @@ bool CRenderManager::Configure()
+@@ -180,6 +223,16 @@ bool CRenderManager::Configure()
    std::unique_lock lock2(m_presentlock);
    std::unique_lock lock3(m_datalock);
  
@@ -2896,7 +4050,7 @@ index 1a09b5a7dc..4a94d415de 100644
    if (m_pRenderer)
    {
      DeleteRenderer();
-@@ -194,6 +246,11 @@ bool CRenderManager::Configure()
+@@ -194,6 +247,11 @@ bool CRenderManager::Configure()
  
    m_pRenderer->SetVideoSettings(m_playerPort->GetVideoSettings());
    bool result = m_pRenderer->Configure(*m_pConfigPicture, m_fps, m_orientation);
@@ -2908,7 +4062,7 @@ index 1a09b5a7dc..4a94d415de 100644
    if (result)
    {
      CRenderInfo info = m_pRenderer->GetRenderInfo();
-@@ -362,6 +419,7 @@ void CRenderManager::PreInit()
+@@ -362,6 +420,7 @@ void CRenderManager::PreInit()
  {
    {
      std::unique_lock lock(m_statelock);
@@ -2916,7 +4070,7 @@ index 1a09b5a7dc..4a94d415de 100644
      if (m_renderState != STATE_UNCONFIGURED)
        return;
    }
-@@ -407,6 +465,7 @@ void CRenderManager::UnInit()
+@@ -407,6 +466,7 @@ void CRenderManager::UnInit()
  
    std::unique_lock lock(m_statelock);
  
@@ -2924,7 +4078,7 @@ index 1a09b5a7dc..4a94d415de 100644
    m_overlays.UnInit();
    m_debugRenderer.Dispose();
  
-@@ -505,10 +564,19 @@ void CRenderManager::DeleteRenderer()
+@@ -505,10 +565,19 @@ void CRenderManager::DeleteRenderer()
    if (m_pRenderer)
    {
      CLog::Log(LOGDEBUG, "{} - deleting renderer", __FUNCTION__);
@@ -2944,7 +4098,7 @@ index 1a09b5a7dc..4a94d415de 100644
  }
  
  bool CRenderManager::CompositeVideoCapture(KODI::RENDERING::CAPTURE::CaptureResult& result)
-@@ -1001,10 +1069,21 @@ int CRenderManager::WaitForBuffer(volatile std::atomic_bool& bStop,
+@@ -1001,10 +1070,21 @@ int CRenderManager::WaitForBuffer(volatile std::atomic_bool& bStop,
  {
    std::unique_lock lock(m_presentlock);
  
@@ -2966,6 +4120,15 @@ index 1a09b5a7dc..4a94d415de 100644
      m_bRenderGUI = false;
      double presenttime = 0;
      double clock = m_dvdClock.GetClock();
+@@ -1221,7 +1301,7 @@ void CRenderManager::CheckEnableClockSync()
+       diff = 1.0 / diff;
+ 
+     // Calculate distance from nearest integer proportion
+-    diff = std::abs(std::round(diff) - diff);
++    diff = std::fabs(std::round(diff) - diff);
+   }
+ 
+   if (diff < 0.0005)
 diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
 index db0f71c775..2ab9da6b14 100644
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
@@ -3055,7 +4218,7 @@ index 1e62064726..53276a0322 100644
  
    if (m_toneMapping)
 diff --git a/xbmc/filesystem/CurlFile.cpp b/xbmc/filesystem/CurlFile.cpp
-index c45a280af3..345cb0b9ab 100644
+index c45a280af3..7fb91efc6a 100644
 --- a/xbmc/filesystem/CurlFile.cpp
 +++ b/xbmc/filesystem/CurlFile.cpp
 @@ -23,9 +23,15 @@
@@ -3074,10 +4237,11 @@ index c45a280af3..345cb0b9ab 100644
  #include <utility>
  #include <vector>
  
-@@ -38,6 +44,13 @@
+@@ -38,6 +44,16 @@
  #if defined(__ORBIS__)
  #include <netinet/in.h>
  #include <netinet/tcp.h>
++#include <openssl/crypto.h>
 +#include <openssl/pem.h>
 +#include <openssl/ssl.h>
 +#include <openssl/x509.h>
@@ -3085,13 +4249,40 @@ index c45a280af3..345cb0b9ab 100644
 +#endif
 +#if defined(TARGET_PS4)
 +#include "platform/ps4/PS4MemCanary.h"
++#include "platform/ps4/PS4RamHeap.h"
++#include "platform/ps4/PS4Runtime.h"
  #endif
  #include "platform/posix/ConvUtils.h"
  #endif
-@@ -53,6 +66,50 @@ using namespace XCURL;
+@@ -53,6 +69,75 @@ using namespace XCURL;
  
  using namespace std::chrono_literals;
  
++#if defined(__ORBIS__)
++/* OpenSSL's CA store and per-handle SSL_CTX objects are small-object heavy;
++ * with the default libc heap they consume most of the flexible pool before
++ * the first HTTPS request.  Install the direct arena as OpenSSL's allocator
++ * before libcurl initializes, so those objects never touch flex. */
++extern "C" void PS4CryptoSetDirectAllocator()
++{
++  static std::once_flag once;
++  std::call_once(once, []()
++  {
++    const int installed = CRYPTO_set_mem_functions(
++        [](size_t size, const char*, int) -> void*
++        { return ps4_ram_alloc(size ? size : 1, "openssl"); },
++        [](void* pointer, size_t size, const char*, int) -> void*
++        { return ps4_ram_realloc(pointer, size, "openssl"); },
++        [](void* pointer, const char*, int) { ps4_ram_free(pointer); });
++    if (installed)
++      CLog::Log(LOGINFO, "PS4 crypto: direct allocator installed");
++    else
++      CLog::Log(LOGWARNING,
++                "PS4 crypto: direct allocator rejected (OpenSSL already initialized)");
++  });
++}
++#endif
++
 +#if defined(__ORBIS__)
 +/* SceNetSockInfo as published by the PS4/PS5 networking bindings.  The
 + * fields we care about are policy/priority (the values set with the
@@ -3139,7 +4330,7 @@ index c45a280af3..345cb0b9ab 100644
  #define FITS_INT(a) (((a) <= INT_MAX) && ((a) >= INT_MIN))
  
  namespace
-@@ -67,7 +124,703 @@ constexpr auto proxyType2CUrlProxyType{make_map<XFILE::CCurlFile::ProxyType, lon
+@@ -67,7 +152,709 @@ constexpr auto proxyType2CUrlProxyType{make_map<XFILE::CCurlFile::ProxyType, lon
  })};
  
  #if defined(__ORBIS__)
@@ -3583,6 +4774,8 @@ index c45a280af3..345cb0b9ab 100644
 +                       SSL* ssl,
 +                       void* /*arg*/)
 +{
++  if (PS4RuntimeShuttingDown())
++    return;
 +  if (!PS4TlsTraceEnabled())
 +    return;
 +  /* Application data (23) is the video/segment payload: logging every
@@ -3601,6 +4794,8 @@ index c45a280af3..345cb0b9ab 100644
 +
 +void PS4TlsInfoCallback(const SSL* ssl, int where, int ret)
 +{
++  if (PS4RuntimeShuttingDown())
++    return;
 +  if (!PS4TlsTraceEnabled())
 +    return;
 +  if (where & SSL_CB_HANDSHAKE_START)
@@ -3694,6 +4889,8 @@ index c45a280af3..345cb0b9ab 100644
 +                      CURLcode result,
 +                      void* canaryState)
 +{
++  if (PS4RuntimeShuttingDown())
++    return;
 +  if (!easy)
 +    return;
 +
@@ -3844,7 +5041,7 @@ index c45a280af3..345cb0b9ab 100644
                              struct curl_sockaddr* address)
  {
    // curl asks for SOCK_NONBLOCK in the socket type; the Orbis socket layer
-@@ -84,6 +837,18 @@ curl_socket_t PS4OpenSocket(void* /*clientp*/, curlsocktype /*purpose*/,
+@@ -84,6 +871,18 @@ curl_socket_t PS4OpenSocket(void* /*clientp*/, curlsocktype /*purpose*/,
    if (fd == CURL_SOCKET_BAD)
      return CURL_SOCKET_BAD;
  
@@ -3863,7 +5060,7 @@ index c45a280af3..345cb0b9ab 100644
    const int flags = fcntl(fd, F_GETFL, 0);
    if (flags >= 0)
      fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-@@ -95,17 +860,46 @@ curl_socket_t PS4OpenSocket(void* /*clientp*/, curlsocktype /*purpose*/,
+@@ -95,17 +894,46 @@ curl_socket_t PS4OpenSocket(void* /*clientp*/, curlsocktype /*purpose*/,
     * are generic values; the MTU/device are collected in the hardware
     * profile for diagnostics. */
    const int one = 1;
@@ -3912,7 +5109,7 @@ index c45a280af3..345cb0b9ab 100644
  #endif
  #ifdef TCP_KEEPINTVL
    (void)setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &keepInterval, sizeof(keepInterval));
-@@ -137,20 +931,129 @@ curl_socket_t PS4OpenSocket(void* /*clientp*/, curlsocktype /*purpose*/,
+@@ -137,20 +965,135 @@ curl_socket_t PS4OpenSocket(void* /*clientp*/, curlsocktype /*purpose*/,
  }
  #endif
  
@@ -4001,6 +5198,12 @@ index c45a280af3..345cb0b9ab 100644
  // curl calls this routine to debug
  extern "C" int debug_callback(CURL_HANDLE *handle, curl_infotype info, char *output, size_t size, void *data)
  {
++#if defined(TARGET_PS4)
++  /* Curl still calls this from DllLibCurlGlobal::~DllLibCurlGlobal (atexit)
++   * after CServiceBroker/CLog are gone.  Do not even touch the logger. */
++  if (PS4RuntimeShuttingDown())
++    return 0;
++#endif
    if (info == CURLINFO_DATA_IN || info == CURLINFO_DATA_OUT)
      return 0;
  
@@ -4042,7 +5245,7 @@ index c45a280af3..345cb0b9ab 100644
    if (!CServiceBroker::GetLogging().CanLogComponent(LOGCURL))
      return 0;
  
-@@ -247,38 +1150,178 @@ static constexpr int CURL_ON = 1L;
+@@ -247,38 +1190,178 @@ static constexpr int CURL_ON = 1L;
  
  static bool IsTransientCurlError(CURLcode result)
  {
@@ -4230,7 +5433,7 @@ index c45a280af3..345cb0b9ab 100644
    {
      double total = 0.0;
      if (g_curlInterface.easy_getinfo(easyHandle, CURLINFO_TOTAL_TIME, &total) == CURLE_OK &&
-@@ -303,8 +1346,27 @@ static CURLcode PerformWithTransientRetries(CURL_HANDLE* easyHandle,
+@@ -303,8 +1386,27 @@ static CURLcode PerformWithTransientRetries(CURL_HANDLE* easyHandle,
    return result;
  }
  
@@ -4258,7 +5461,7 @@ index c45a280af3..345cb0b9ab 100644
    std::string inString;
    // libcurl doc says that this info is not always \0 terminated
    const char* strBuf = (const char*)ptr;
-@@ -321,6 +1383,13 @@ size_t CCurlFile::CReadState::HeaderCallback(void *ptr, size_t size, size_t nmem
+@@ -321,6 +1423,13 @@ size_t CCurlFile::CReadState::HeaderCallback(void *ptr, size_t size, size_t nmem
  
  size_t CCurlFile::CReadState::ReadCallback(char *buffer, size_t size, size_t nitems)
  {
@@ -4272,7 +5475,7 @@ index c45a280af3..345cb0b9ab 100644
    if (m_fileSize == 0)
      return 0;
  
-@@ -339,7 +1408,23 @@ size_t CCurlFile::CReadState::ReadCallback(char *buffer, size_t size, size_t nit
+@@ -339,7 +1448,23 @@ size_t CCurlFile::CReadState::ReadCallback(char *buffer, size_t size, size_t nit
  
  size_t CCurlFile::CReadState::WriteCallback(char *buffer, size_t size, size_t nitems)
  {
@@ -4296,7 +5499,7 @@ index c45a280af3..345cb0b9ab 100644
    if (m_overflowSize)
    {
      // we have our overflow buffer - first get rid of as much as we can
-@@ -383,7 +1468,17 @@ size_t CCurlFile::CReadState::WriteCallback(char *buffer, size_t size, size_t ni
+@@ -383,7 +1508,17 @@ size_t CCurlFile::CReadState::WriteCallback(char *buffer, size_t size, size_t ni
    }
    if (amount)
    {
@@ -4315,7 +5518,7 @@ index c45a280af3..345cb0b9ab 100644
      m_overflowBuffer = (char*)realloc_simple(m_overflowBuffer, amount + m_overflowSize);
      if(m_overflowBuffer == NULL)
      {
-@@ -396,6 +1491,9 @@ size_t CCurlFile::CReadState::WriteCallback(char *buffer, size_t size, size_t ni
+@@ -396,6 +1531,9 @@ size_t CCurlFile::CReadState::WriteCallback(char *buffer, size_t size, size_t ni
      memcpy(m_overflowBuffer + m_overflowSize, buffer, amount);
      m_overflowSize += amount;
    }
@@ -4325,7 +5528,7 @@ index c45a280af3..345cb0b9ab 100644
    return size * nitems;
  }
  
-@@ -405,6 +1503,11 @@ CCurlFile::CReadState::CReadState()
+@@ -405,6 +1543,11 @@ CCurlFile::CReadState::CReadState()
    m_multiHandle = NULL;
    m_overflowBuffer = NULL;
    m_overflowSize = 0;
@@ -4337,7 +5540,7 @@ index c45a280af3..345cb0b9ab 100644
    m_stillRunning = 0;
    m_filePos = 0;
    m_fileSize = 0;
-@@ -414,6 +1517,7 @@ CCurlFile::CReadState::CReadState()
+@@ -414,6 +1557,7 @@ CCurlFile::CReadState::CReadState()
    m_sendRange = true;
    m_bLastError = false;
    m_readBuffer = 0;
@@ -4345,7 +5548,7 @@ index c45a280af3..345cb0b9ab 100644
    m_isPaused = false;
    m_bRetry = true;
    m_curlHeaderList = NULL;
-@@ -422,10 +1526,16 @@ CCurlFile::CReadState::CReadState()
+@@ -422,10 +1566,16 @@ CCurlFile::CReadState::CReadState()
  
  CCurlFile::CReadState::~CReadState()
  {
@@ -4362,7 +5565,7 @@ index c45a280af3..345cb0b9ab 100644
  }
  
  bool CCurlFile::CReadState::Seek(int64_t pos)
-@@ -501,6 +1611,9 @@ long CCurlFile::CReadState::Connect(unsigned int size)
+@@ -501,6 +1651,9 @@ long CCurlFile::CReadState::Connect(unsigned int size)
      return -1;
    }
  
@@ -4372,7 +5575,7 @@ index c45a280af3..345cb0b9ab 100644
    if (m_filePos != 0)
      CLog::Log(LOGDEBUG, "CurlFile::CReadState::{} - ({}) Resume from position {}", __FUNCTION__,
                fmt::ptr(this), m_filePos);
-@@ -518,7 +1631,10 @@ long CCurlFile::CReadState::Connect(unsigned int size)
+@@ -518,7 +1671,10 @@ long CCurlFile::CReadState::Connect(unsigned int size)
    m_stillRunning = 1;
  
    // (Try to) fill buffer
@@ -4384,7 +5587,7 @@ index c45a280af3..345cb0b9ab 100644
    {
      // Check response code
      long response;
-@@ -551,6 +1667,8 @@ long CCurlFile::CReadState::Connect(unsigned int size)
+@@ -551,6 +1707,8 @@ long CCurlFile::CReadState::Connect(unsigned int size)
  
  void CCurlFile::CReadState::Disconnect()
  {
@@ -4393,7 +5596,7 @@ index c45a280af3..345cb0b9ab 100644
    if(m_multiHandle && m_easyHandle)
      g_curlInterface.multi_remove_handle(m_multiHandle, m_easyHandle);
  
-@@ -638,8 +1756,43 @@ void CCurlFile::SetCommonOptions(CReadState* state, bool failOnError /* = true *
+@@ -638,8 +1796,43 @@ void CCurlFile::SetCommonOptions(CReadState* state, bool failOnError /* = true *
  
    g_curlInterface.easy_reset(h);
  
@@ -4437,7 +5640,7 @@ index c45a280af3..345cb0b9ab 100644
  #endif
  
    g_curlInterface.easy_setopt(h, CURLOPT_DEBUGFUNCTION, debug_callback);
-@@ -821,7 +1974,15 @@ void CCurlFile::SetCommonOptions(CReadState* state, bool failOnError /* = true *
+@@ -821,7 +2014,15 @@ void CCurlFile::SetCommonOptions(CReadState* state, bool failOnError /* = true *
    }
  
    if (m_connecttimeout == 0)
@@ -4454,7 +5657,7 @@ index c45a280af3..345cb0b9ab 100644
  
    // set our timeouts, we abort connection after m_timeout, and reads after no data for m_timeout seconds
    g_curlInterface.easy_setopt(h, CURLOPT_CONNECTTIMEOUT, m_connecttimeout);
-@@ -860,14 +2021,32 @@ void CCurlFile::SetCommonOptions(CReadState* state, bool failOnError /* = true *
+@@ -860,14 +2061,32 @@ void CCurlFile::SetCommonOptions(CReadState* state, bool failOnError /* = true *
  #if defined(__ORBIS__)
    /* Bigger userland receive buffer for video/HLS bursts (libcurl default is
     * 16 KiB).  The kernel side is tuned in PS4OpenSocket(). */
@@ -4492,7 +5695,7 @@ index c45a280af3..345cb0b9ab 100644
  #endif
  
    // Setup allowed TLS/SSL ciphers. New versions of cURL may deprecate things that are still in use.
-@@ -880,21 +2059,62 @@ void CCurlFile::SetCommonOptions(CReadState* state, bool failOnError /* = true *
+@@ -880,21 +2099,62 @@ void CCurlFile::SetCommonOptions(CReadState* state, bool failOnError /* = true *
      // enable HTTP2 support. default: CURL_HTTP_VERSION_1_1. Curl >= 7.62.0 defaults to CURL_HTTP_VERSION_2TLS
      g_curlInterface.easy_setopt(h, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
  
@@ -4560,7 +5763,7 @@ index c45a280af3..345cb0b9ab 100644
    if (!cachedCaCertsBlob.empty())
    {
      curl_blob blob{cachedCaCertsBlob.data(), cachedCaCertsBlob.size(), CURL_BLOB_NOCOPY};
-@@ -1557,13 +2777,15 @@ bool CCurlFile::Exists(const CURL& url)
+@@ -1557,13 +2817,15 @@ bool CCurlFile::Exists(const CURL& url)
    ParseAndCorrectUrl(url2);
  
    assert(m_state->m_easyHandle == NULL);
@@ -4578,7 +5781,7 @@ index c45a280af3..345cb0b9ab 100644
    g_curlInterface.easy_setopt(m_state->m_easyHandle, CURLOPT_NOBODY, 1);
    g_curlInterface.easy_setopt(m_state->m_easyHandle, CURLOPT_WRITEDATA, NULL); /* will cause write failure*/
  
-@@ -1577,11 +2799,11 @@ bool CCurlFile::Exists(const CURL& url)
+@@ -1577,11 +2839,11 @@ bool CCurlFile::Exists(const CURL& url)
        g_curlInterface.easy_setopt(m_state->m_easyHandle, CURLOPT_FTP_FILEMETHOD, CURLFTPMETHOD_NOCWD);
    }
  
@@ -4592,7 +5795,7 @@ index c45a280af3..345cb0b9ab 100644
      return true;
    }
  
-@@ -1603,12 +2825,12 @@ bool CCurlFile::Exists(const CURL& url)
+@@ -1603,12 +2865,12 @@ bool CCurlFile::Exists(const CURL& url)
          list = g_curlInterface.slist_append(list, "Range: bytes=0-1"); /* try to only request 1 byte */
          g_curlInterface.easy_setopt(m_state->m_easyHandle, CURLOPT_HTTPHEADER, list);
  
@@ -4607,7 +5810,7 @@ index c45a280af3..345cb0b9ab 100644
            return true;
          }
  
-@@ -1626,12 +2848,16 @@ bool CCurlFile::Exists(const CURL& url)
+@@ -1626,12 +2888,16 @@ bool CCurlFile::Exists(const CURL& url)
    }
    else if (result != CURLE_REMOTE_FILE_NOT_FOUND && result != CURLE_FTP_COULDNT_RETR_FILE)
    {
@@ -4627,7 +5830,7 @@ index c45a280af3..345cb0b9ab 100644
    return false;
  }
  
-@@ -1765,13 +2991,17 @@ int CCurlFile::Stat(const CURL& url, struct __stat64* buffer)
+@@ -1765,13 +3031,17 @@ int CCurlFile::Stat(const CURL& url, struct __stat64* buffer)
    ParseAndCorrectUrl(url2);
  
    assert(m_state->m_easyHandle == NULL);
@@ -4647,7 +5850,7 @@ index c45a280af3..345cb0b9ab 100644
    g_curlInterface.easy_setopt(m_state->m_easyHandle, CURLOPT_NOBODY, 1);
    g_curlInterface.easy_setopt(m_state->m_easyHandle, CURLOPT_FILETIME , 1);
  
-@@ -1784,14 +3014,14 @@ int CCurlFile::Stat(const CURL& url, struct __stat64* buffer)
+@@ -1784,14 +3054,14 @@ int CCurlFile::Stat(const CURL& url, struct __stat64* buffer)
        g_curlInterface.easy_setopt(m_state->m_easyHandle, CURLOPT_FTP_FILEMETHOD, CURLFTPMETHOD_NOCWD);
    }
  
@@ -4664,7 +5867,7 @@ index c45a280af3..345cb0b9ab 100644
        errno = ENOENT;
        return -1;
      }
-@@ -1806,7 +3036,7 @@ int CCurlFile::Stat(const CURL& url, struct __stat64* buffer)
+@@ -1806,7 +3076,7 @@ int CCurlFile::Stat(const CURL& url, struct __stat64* buffer)
      /* somehow curl doesn't reset CURLOPT_NOBODY properly so reset everything */
      SetCommonOptions(m_state);
      SetRequestHeaders(m_state);
@@ -4673,7 +5876,7 @@ index c45a280af3..345cb0b9ab 100644
      g_curlInterface.easy_setopt(m_state->m_easyHandle, CURLOPT_FILETIME, 1);
  #if LIBCURL_VERSION_NUM >= 0x072000 // 0.7.32
      g_curlInterface.easy_setopt(m_state->m_easyHandle, CURLOPT_XFERINFOFUNCTION, transfer_abort_callback);
-@@ -1815,15 +3045,16 @@ int CCurlFile::Stat(const CURL& url, struct __stat64* buffer)
+@@ -1815,15 +3085,16 @@ int CCurlFile::Stat(const CURL& url, struct __stat64* buffer)
  #endif
      g_curlInterface.easy_setopt(m_state->m_easyHandle, CURLOPT_NOPROGRESS, 0);
  
@@ -4694,7 +5897,7 @@ index c45a280af3..345cb0b9ab 100644
      return -1;
    }
  
-@@ -1839,7 +3070,7 @@ int CCurlFile::Stat(const CURL& url, struct __stat64* buffer)
+@@ -1839,7 +3110,7 @@ int CCurlFile::Stat(const CURL& url, struct __stat64* buffer)
    {
      if (url.IsProtocol("ftp"))
      {
@@ -4703,7 +5906,7 @@ index c45a280af3..345cb0b9ab 100644
        CLog::Log(LOGINFO, "CCurlFile::{} - <{}> Content length failed: {}({})", __FUNCTION__,
                  url.GetRedacted(), g_curlInterface.easy_strerror(result), result);
        errno = ENOENT;
-@@ -1881,7 +3112,7 @@ int CCurlFile::Stat(const CURL& url, struct __stat64* buffer)
+@@ -1881,7 +3152,7 @@ int CCurlFile::Stat(const CURL& url, struct __stat64* buffer)
          buffer->st_mtime = filetime;
      }
    }
@@ -4712,7 +5915,7 @@ index c45a280af3..345cb0b9ab 100644
    return 0;
  }
  
-@@ -1988,9 +3219,13 @@ int8_t CCurlFile::CReadState::FillBuffer(unsigned int want)
+@@ -1988,9 +3259,13 @@ int8_t CCurlFile::CReadState::FillBuffer(unsigned int want)
              }
              else
              {
@@ -4758,6 +5961,36 @@ index 2bc40ed9fa..4e92b68fe4 100644
  
            /* returned http header */
            CHttpHeader m_httpheader;
+diff --git a/xbmc/filesystem/DiscDirectoryHelper.cpp b/xbmc/filesystem/DiscDirectoryHelper.cpp
+index 3f23edf951..07b86a1e9d 100644
+--- a/xbmc/filesystem/DiscDirectoryHelper.cpp
++++ b/xbmc/filesystem/DiscDirectoryHelper.cpp
+@@ -6,6 +6,7 @@
+  *  See LICENSES/README.md for more information.
+  */
+ #include "DiscDirectoryHelper.h"
++#include <cmath>
+ 
+ #include "FileItem.h"
+ #include "FileItemList.h"
+@@ -506,7 +507,7 @@ std::chrono::milliseconds GetAverageEpisodeDuration(const Episodes& episodesOnDi
+       nonZeroEpisodes.begin(), nonZeroEpisodes.end(), std::pair{0.0, 0},
+       [=](auto acc, const Episode& e)
+       {
+-        return std::abs(e.duration - mean) <=
++        return std::fabs(e.duration - mean) <=
+                        mean * static_cast<double>(DURATION_TOLERANCE_PERCENT) / 100.0
+                    ? std::pair{acc.first + e.duration, acc.second + 1}
+                    : acc;
+@@ -2616,7 +2617,7 @@ void RemovePlaylists(std::vector<PlaylistInformation>& playlists,
+   {
+     if (!shouldRemove(playlist))
+       continue;
+-      LogMoviePlaylist(StringUtils::Format("Rejected ({}) -", reason), playlist);
++    LogMoviePlaylist(StringUtils::Format("Rejected ({}) -", reason), playlist);
+   }
+   std::erase_if(playlists, shouldRemove);
+ }
 diff --git a/xbmc/filesystem/DllLibCurl.cpp b/xbmc/filesystem/DllLibCurl.cpp
 index 0bc576cfcb..159b5a91fb 100644
 --- a/xbmc/filesystem/DllLibCurl.cpp
@@ -4980,6 +6213,89 @@ index 8c84a9c3bd..5c08bbb3cb 100644
  };
  } // namespace XCURL
  
+diff --git a/xbmc/filesystem/StackDirectory.h b/xbmc/filesystem/StackDirectory.h
+index 86a69a32b4..316dd6e90d 100644
+--- a/xbmc/filesystem/StackDirectory.h
++++ b/xbmc/filesystem/StackDirectory.h
+@@ -31,7 +31,7 @@ struct StackPartPlaylist
+       std::string title;
+       std::string volume;
+ 
+-      auto operator<=>(const StackPart&) const = default;
++      bool operator==(const StackPart&) const = default;
+     } StackPart;
+ 
+   public:
+diff --git a/xbmc/games/addons/GameClient.cpp b/xbmc/games/addons/GameClient.cpp
+index fd007399ef..94d81da769 100644
+--- a/xbmc/games/addons/GameClient.cpp
++++ b/xbmc/games/addons/GameClient.cpp
+@@ -43,6 +43,10 @@
+ #include "utils/URIUtils.h"
+ #include "utils/log.h"
+ 
++#if defined(TARGET_PS4)
++#include "platform/ps4/PS4Runtime.h"
++#endif
++
+ #include <algorithm>
+ #include <cmath>
+ #include <cstring>
+@@ -205,11 +209,17 @@ bool CGameClient::Initialize(void)
+ {
+   using namespace XFILE;
+ 
++#if defined(TARGET_PS4)
++  PS4OwnerScope ownerScope(ID().c_str());
++  PS4RuntimeAddonEvent(ID().c_str(), "game-init-begin");
++#endif
++
+   // Ensure user profile directory exists for add-on
+   if (!CDirectory::Exists(Profile()))
+     CDirectory::Create(Profile());
+ 
+-  if (!AddonProperties().InitializeProperties())
++  const bool propertiesOk = AddonProperties().InitializeProperties();
++  if (!propertiesOk)
+     return false;
+ 
+   m_ifc.game->toKodi->kodiInstance = this;
+@@ -252,7 +262,11 @@ bool CGameClient::Initialize(void)
+ 
+   memset(m_ifc.game->toAddon, 0, sizeof(KodiToAddonFuncTable_Game));
+ 
+-  if (CreateInstance(&m_ifc) == ADDON_STATUS_OK)
++  const ADDON_STATUS createStatus = CreateInstance(&m_ifc);
++#if defined(TARGET_PS4)
++  PS4RuntimeAddonEvent(ID().c_str(), "game-init-end");
++#endif
++  if (createStatus == ADDON_STATUS_OK)
+   {
+     Input().Initialize();
+     Cheevos().ObserveSettings();
+@@ -267,6 +281,9 @@ bool CGameClient::Initialize(void)
+ 
+ void CGameClient::Unload()
+ {
++#if defined(TARGET_PS4)
++  PS4OwnerScope ownerScope(ID().c_str());
++#endif
+   Cheevos().StopObservingSettings();
+   CloseFile();
+   Streams().Deinitialize();
+diff --git a/xbmc/games/addons/GameClient.h b/xbmc/games/addons/GameClient.h
+index 2af478308a..f053bacbff 100644
+--- a/xbmc/games/addons/GameClient.h
++++ b/xbmc/games/addons/GameClient.h
+@@ -87,7 +87,7 @@ public:
+     }
+   }
+ 
+-  KODI_ADDON_INSTANCE_STRUCT m_ifc;
++  KODI_ADDON_INSTANCE_STRUCT m_ifc{};
+ };
+ 
+ /*!
 diff --git a/xbmc/guilib/GUIFontTTF.cpp b/xbmc/guilib/GUIFontTTF.cpp
 index 493e96a5be..f6440ffcad 100644
 --- a/xbmc/guilib/GUIFontTTF.cpp
@@ -5411,6 +6727,88 @@ index 62944b4569..7527a5047d 100644
    bool IsEmpty() const;
    void SetHeight(int height);
    void SetWidth(int height);
+diff --git a/xbmc/input/InertialScrollingHandler.cpp b/xbmc/input/InertialScrollingHandler.cpp
+index 18b345b895..1e53c3b66a 100644
+--- a/xbmc/input/InertialScrollingHandler.cpp
++++ b/xbmc/input/InertialScrollingHandler.cpp
+@@ -106,7 +106,7 @@ bool CInertialScrollingHandler::CheckForInertialScrolling(const CAction* action)
+     auto velocityY = velocitySum.y / m_panPoints.size();
+ 
+     m_timeToZero = TIME_TO_ZERO_SPEED;
+-    auto velocityMax = std::max(std::abs(velocityX), std::abs(velocityY));
++    auto velocityMax = std::max(std::fabs(velocityX), std::fabs(velocityY));
+ #ifdef TARGET_DARWIN_OSX
+     float dpiScale = 1.0;
+ #else
+diff --git a/xbmc/input/joysticks/DeadzoneFilter.cpp b/xbmc/input/joysticks/DeadzoneFilter.cpp
+index 445c9921cf..6a96f616c6 100644
+--- a/xbmc/input/joysticks/DeadzoneFilter.cpp
++++ b/xbmc/input/joysticks/DeadzoneFilter.cpp
+@@ -49,7 +49,7 @@ float CDeadzoneFilter::FilterAxis(unsigned int axisIndex, float axisValue)
+     return ApplyDeadzone(axisValue, deadzone);
+ 
+   // Always filter noise about the center
+-  if (std::abs(axisValue) < AXIS_EPSILON)
++  if (std::fabs(axisValue) < AXIS_EPSILON)
+     axisValue = 0.0f;
+ 
+   return axisValue;
+diff --git a/xbmc/input/joysticks/mapping/AxisDetector.cpp b/xbmc/input/joysticks/mapping/AxisDetector.cpp
+index 4bbb3709f8..629e5fb091 100644
+--- a/xbmc/input/joysticks/mapping/AxisDetector.cpp
++++ b/xbmc/input/joysticks/mapping/AxisDetector.cpp
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include "AxisDetector.h"
++#include <cmath>
+ 
+ #include "input/joysticks/JoystickTranslator.h"
+ #include "utils/log.h"
+@@ -54,7 +55,7 @@ bool CAxisDetector::OnMotion(float position)
+     // Check if axis has become activated
+     if (m_state == AXIS_STATE::INACTIVE)
+     {
+-      if (std::abs(position) >= AXIS_THRESHOLD)
++      if (std::fabs(position) >= AXIS_THRESHOLD)
+         m_state = AXIS_STATE::ACTIVATED;
+ 
+       if (m_state == AXIS_STATE::ACTIVATED)
+@@ -127,7 +128,7 @@ void CAxisDetector::DetectType(float position)
+     return;
+ 
+   // Update range if a range of > 1 is observed
+-  if (std::abs(position - m_config.center) > 1.0f)
++  if (std::fabs(position - m_config.center) > 1.0f)
+     m_config.range = 2;
+ 
+   if (m_type != AXIS_TYPE::UNKNOWN)
+diff --git a/xbmc/input/touch/generic/GenericTouchInputHandler.cpp b/xbmc/input/touch/generic/GenericTouchInputHandler.cpp
+index 936e7a8091..ca1be91b42 100644
+--- a/xbmc/input/touch/generic/GenericTouchInputHandler.cpp
++++ b/xbmc/input/touch/generic/GenericTouchInputHandler.cpp
+@@ -195,8 +195,8 @@ bool CGenericTouchInputHandler::HandleTouchInput(TouchInput event,
+           // if neither of the two pointers moved we have a single tap with multiple pointers
+           if (m_gestureStateOld != TouchGestureMultiTouchHold &&
+               m_gestureStateOld != TouchGestureMultiTouch)
+-            OnTap(std::abs((m_pointers[0].down.x + m_pointers[1].down.x) / 2),
+-                  std::abs((m_pointers[0].down.y + m_pointers[1].down.y) / 2), 2);
++            OnTap(std::fabs((m_pointers[0].down.x + m_pointers[1].down.x) / 2),
++                  std::fabs((m_pointers[0].down.y + m_pointers[1].down.y) / 2), 2);
+         }
+ 
+         setGestureState(TouchGestureUnknown);
+@@ -342,8 +342,8 @@ void CGenericTouchInputHandler::OnTimeout()
+         setGestureState(TouchGestureMultiTouchHold);
+ 
+         OnMultiTouchHold(m_pointers[0].down.x, m_pointers[0].down.y);
+-        OnLongPress(std::abs((m_pointers[0].down.x + m_pointers[1].down.x) / 2),
+-                    std::abs((m_pointers[0].down.y + m_pointers[1].down.y) / 2), 2);
++        OnLongPress(std::fabs((m_pointers[0].down.x + m_pointers[1].down.x) / 2),
++                    std::fabs((m_pointers[0].down.y + m_pointers[1].down.y) / 2), 2);
+       }
+       break;
+ 
 diff --git a/xbmc/interfaces/info/SkinVariable.cpp b/xbmc/interfaces/info/SkinVariable.cpp
 index 53980b9049..ccc2c52a2e 100644
 --- a/xbmc/interfaces/info/SkinVariable.cpp
@@ -5490,6 +6888,135 @@ index f00f96f3c4..d8186a089c 100644
  
    friend class CSkinVariable;
  };
+diff --git a/xbmc/interfaces/python/PythonInvoker.cpp b/xbmc/interfaces/python/PythonInvoker.cpp
+index 49a331ed71..47783063ea 100644
+--- a/xbmc/interfaces/python/PythonInvoker.cpp
++++ b/xbmc/interfaces/python/PythonInvoker.cpp
+@@ -39,6 +39,10 @@
+ #include "windowing/GraphicContext.h"
+ #include "windowing/WinSystem.h"
+ 
++#if defined(TARGET_PS4)
++#include "platform/ps4/PS4Runtime.h"
++#endif
++
+ // clang-format off
+ // This breaks fmt because of SEP define, don't include
+ // before anything that includes logging
+@@ -140,6 +144,10 @@ bool CPythonInvoker::execute(const std::string& script, const std::vector<std::s
+ 
+ bool CPythonInvoker::execute(const std::string& script, std::vector<std::wstring>& arguments)
+ {
++#if defined(TARGET_PS4)
++  PS4OwnerScope ownerScope(m_addon ? m_addon->ID().c_str() : nullptr);
++#endif
++
+   // copy the code/script into a local string buffer
+   m_sourceFile = script;
+   std::set<std::string> pythonPath;
+diff --git a/xbmc/interfaces/python/XBPython.cpp b/xbmc/interfaces/python/XBPython.cpp
+index 24cd0104ca..29e7d4cbb7 100644
+--- a/xbmc/interfaces/python/XBPython.cpp
++++ b/xbmc/interfaces/python/XBPython.cpp
+@@ -29,11 +29,56 @@
+ #include "utils/Variant.h"
+ #include "utils/log.h"
+ 
++#if defined(__ORBIS__)
++#include "platform/ps4/PS4RamHeap.h"
++#endif
++
+ #ifdef HAS_WEB_INTERFACE
+ #include "network/httprequesthandler/python/HTTPPythonWsgiInvoker.h"
+ #endif
+ 
+ #include <algorithm>
++#include <cstdint>
++#include <cstring>
++
++#if defined(__ORBIS__)
++namespace
++{
++void* Ps4PythonMalloc(void*, size_t size)
++{
++  return ps4_heap_alloc(size, "python-raw");
++}
++
++void* Ps4PythonCalloc(void*, size_t elements, size_t elementSize)
++{
++  if (elementSize != 0 && elements > SIZE_MAX / elementSize)
++    return nullptr;
++  const size_t bytes = elements * elementSize;
++  void* block = ps4_heap_alloc(bytes, "python-calloc");
++  if (block && bytes != 0)
++    std::memset(block, 0, bytes);
++  return block;
++}
++
++void* Ps4PythonRealloc(void*, void* block, size_t size)
++{
++  return ps4_heap_realloc(block, size, "python-realloc");
++}
++
++void Ps4PythonFree(void*, void* block)
++{
++  ps4_heap_free(block);
++}
++
++void InstallPs4PythonAllocator()
++{
++  static PyMemAllocatorEx allocator = {nullptr, Ps4PythonMalloc, Ps4PythonCalloc,
++                                       Ps4PythonRealloc, Ps4PythonFree};
++  PyMem_SetAllocator(PYMEM_DOMAIN_RAW, &allocator);
++  CLog::Log(LOGINFO, "PS4 python: RAW allocator uses the direct heap");
++}
++} // namespace
++#endif
+ 
+ XBPython::XBPython()
+ {
+@@ -95,9 +140,11 @@ XBPython::XBPython()
+   // Orbis libc has partial locale/signal support and the default
+   // Py_Initialize() path can fault during pre-configuration.
+   /* Python 3.14 uses mimalloc by default; its arena reservations put extra
+-   * pressure on the PS4 flexible-memory budget.  Use the libc allocator so
+-   * Python shares Kodi's accounting and does not reserve large arenas. */
+-  setenv("PYTHONMALLOC", "malloc", 1);
++   * pressure on the PS4 flexible-memory budget.  Without the direct heap,
++   * use the libc allocator.  With it, keep pymalloc for small objects and
++   * give its 1 MB arenas to the direct heap through the RAW allocator. */
++  const bool directHeap = ps4_heap_enabled();
++  setenv("PYTHONMALLOC", directHeap ? "pymalloc" : "malloc", 1);
+ 
+   PyPreConfig preConfig;
+   PyPreConfig_InitPythonConfig(&preConfig);
+@@ -115,6 +162,9 @@ XBPython::XBPython()
+     return;
+   }
+ 
++  if (directHeap)
++    InstallPs4PythonAllocator();
++
+   PyConfig config;
+   PyConfig_InitPythonConfig(&config);
+   config.parse_argv = 0;
+@@ -191,6 +241,16 @@ XBPython::XBPython()
+       Py_DECREF(pyModule);
+   }
+ 
++  /* Python's default thread stack is sized for desktop interpreters and is
++   * backed by the PS4 flexible pool, the same pool that runs out while the
++   * PVR and add-ons are loaded.  Match the native 512 KiB floor so an add-on
++   * or service cannot exhaust it just by starting threads. */
++  if (PyRun_SimpleString("import threading\nthreading.stack_size(524288)\n") != 0)
++  {
++    PyErr_Print();
++    CLog::Log(LOGWARNING, "PS4 python: could not set the default thread stack size");
++  }
++
+   m_mainThreadState = PyEval_SaveThread();
+ }
+ 
 diff --git a/xbmc/jobs/JobManager.cpp b/xbmc/jobs/JobManager.cpp
 index 9d6a4edee7..7621a81a77 100644
 --- a/xbmc/jobs/JobManager.cpp
@@ -5543,6 +7070,19 @@ index 1ddde582df..8323b7ece1 100644
  private:
    CApplicationMessenger(const CApplicationMessenger&) = delete;
    CApplicationMessenger const& operator=(CApplicationMessenger const&) = delete;
+diff --git a/xbmc/music/tags/TagLoaderTagLib.cpp b/xbmc/music/tags/TagLoaderTagLib.cpp
+index 4aff850606..2a8eb389d9 100644
+--- a/xbmc/music/tags/TagLoaderTagLib.cpp
++++ b/xbmc/music/tags/TagLoaderTagLib.cpp
+@@ -474,8 +474,6 @@ bool CTagLoaderTagLib::ParseTag(ID3v2::Tag* id3v2,
+       }
+     else if (it->first == "CHAP")
+     {
+-      constexpr auto toChapterFrame = [](auto* f) { return dynamic_cast<ID3v2::ChapterFrame*>(f); };
+-
+       // Produce a vector of ChapterFrame pointers.
+       std::vector<ID3v2::ChapterFrame*> chapterFrames;
+       for (auto* f : it->second)
 diff --git a/xbmc/network/Network.cpp b/xbmc/network/Network.cpp
 index cc2c78d094..8e6e0562ac 100644
 --- a/xbmc/network/Network.cpp
@@ -5638,10 +7178,19 @@ index b8a74cc167..e5e2a3d20f 100644
            // raw values; the DateTime above is local-time converted
            item->SetProperty(DIR_PROPERTY_STAT_MTIME, static_cast<int64_t>(buffer.st_mtime));
 diff --git a/xbmc/platform/posix/main.cpp b/xbmc/platform/posix/main.cpp
-index 7ea4059c6f..ba772cd008 100644
+index 7ea4059c6f..e154f8ec95 100644
 --- a/xbmc/platform/posix/main.cpp
 +++ b/xbmc/platform/posix/main.cpp
-@@ -87,6 +87,12 @@ int main(int argc, char* argv[])
+@@ -30,6 +30,8 @@
+ #if defined(TARGET_PS4)
+ extern "C" void PS4_EarlyVideoOutInit(void);
+ #include "platform/ps4/PlatformPs4.h"
++#include <orbis/SystemService.h>
++#include <orbis/libkernel.h>
+ #endif
+ 
+ namespace
+@@ -87,6 +89,12 @@ int main(int argc, char* argv[])
  
    CAppEnvironment::SetUp(appParamParser.GetAppParams());
  
@@ -5654,8 +7203,24 @@ index 7ea4059c6f..ba772cd008 100644
    int status = XBMC_Run(true);
    /* A failed Create() leaves services only partially initialised; the
     * settings/environment teardown can then dereference a null object (the
+@@ -95,5 +103,15 @@ int main(int argc, char* argv[])
+   if (status != -1)
+     CAppEnvironment::TearDown();
+ 
++#if defined(TARGET_PS4)
++  /* Returning from main() runs libc exit -> _exit(); PS4 rejects that syscall
++   * with SIGSYS (exception 12) and raises a crash report/coredump right after
++   * "Exiting the application...".  Ask SceSystemService to terminate the app
++   * cleanly instead.  LoadExec does not return on success. */
++  sceSystemServiceLoadExec("exit", nullptr);
++  for (;;)
++    sceKernelUsleep(100000);
++#endif
++
+   return status;
+ }
 diff --git a/xbmc/platform/ps4/CAESinkPS4.cpp b/xbmc/platform/ps4/CAESinkPS4.cpp
-index e9bc62d934..44ea0b1cf2 100644
+index e9bc62d934..1a7718e398 100644
 --- a/xbmc/platform/ps4/CAESinkPS4.cpp
 +++ b/xbmc/platform/ps4/CAESinkPS4.cpp
 @@ -144,6 +144,7 @@ bool CAESinkPS4::Initialize(AEAudioFormat& format, std::string& device)
@@ -5666,11 +7231,40 @@ index e9bc62d934..44ea0b1cf2 100644
    m_sink.Shutdown();
  }
  
+@@ -162,11 +163,10 @@ unsigned int CAESinkPS4::AddPackets(uint8_t** data, unsigned int frames, unsigne
+ 
+   const std::chrono::duration<double> duration(static_cast<double>(frames) /
+                                                m_format.m_sampleRate);
+-  if (m_bufferLevel + duration > m_cacheTotal)
+-  {
+-    std::this_thread::sleep_for(m_bufferLevel + duration - m_cacheTotal);
+-    UpdateBufferLevel();
+-  }
++  /* sceAudioOutOutput() already blocks until the device has room, so this
++   * thread must not add its own sleep: doing so only increases the delay
++   * between the game and the speaker.  m_bufferLevel is kept for GetDelay()
++   * and is advanced by the wall-clock time the submit took. */
+   m_bufferLevel += duration;
+ 
+   if (data && data[0] && frames > 0)
+diff --git a/xbmc/platform/ps4/CAESinkPS4.h b/xbmc/platform/ps4/CAESinkPS4.h
+index a0ecb3e467..cab8de987b 100644
+--- a/xbmc/platform/ps4/CAESinkPS4.h
++++ b/xbmc/platform/ps4/CAESinkPS4.h
+@@ -46,7 +46,7 @@ private:
+   void UpdateBufferLevel();
+ 
+   AEAudioFormat m_format{};
+-  std::chrono::duration<double> m_cacheTotal{0.25};
++  std::chrono::duration<double> m_cacheTotal{0.05};
+   std::chrono::duration<double> m_latency{0.0};
+   std::chrono::duration<double> m_bufferLevel{};
+   int64_t m_lastUpdateUs{0};
 diff --git a/xbmc/platform/ps4/CMakeLists.txt b/xbmc/platform/ps4/CMakeLists.txt
-index ae6ef97c8a..0f168431f6 100644
+index ae6ef97c8a..6d9b295a58 100644
 --- a/xbmc/platform/ps4/CMakeLists.txt
 +++ b/xbmc/platform/ps4/CMakeLists.txt
-@@ -7,6 +7,8 @@ set(SOURCES ../linux/AppParamParserLinux.cpp
+@@ -7,12 +7,20 @@ set(SOURCES ../linux/AppParamParserLinux.cpp
              ../linux/TimeUtils.cpp
              MemUtils.cpp
              PlatformFreebsd.cpp
@@ -5679,7 +7273,19 @@ index ae6ef97c8a..0f168431f6 100644
              PS4HardwareProfile.cpp
              PS4Launcher.cpp
              PS4DatabaseLocks.cpp
-@@ -23,12 +25,15 @@ set(HEADERS ../linux/AppParamParserLinux.cpp
+             PS4ShaderBin.cpp
+             PS4AudioSink.cpp
+             PS4Input.cpp
++            PS4BulkMemory.cpp
++            PS4RamHeap.cpp
++            PS4RamProbe.cpp
++            PS4Perf.cpp
++            PS4Safety.cpp
++            PS4Runtime.cpp
+             CPadPS4.cpp
+             CAESinkPS4.cpp)
+ 
+@@ -23,12 +31,21 @@ set(HEADERS ../linux/AppParamParserLinux.cpp
              ../linux/OptionalsReg.h
              ../linux/TimeUtils.h
              PlatformFreebsd.h
@@ -5692,6 +7298,12 @@ index ae6ef97c8a..0f168431f6 100644
              PS4AudioSink.h
              PS4Input.h
 +            PS4Time.h
++            PS4BulkMemory.h
++            PS4RamHeap.h
++            PS4RamProbe.h
++            PS4Perf.h
++            PS4Safety.h
++            PS4Runtime.h
              CPadPS4.h
              CAESinkPS4.h)
  
@@ -5798,11 +7410,145 @@ index be332ee13b..61c6552bba 100644
  };
  
  }  // namespace kodi::ps4
+diff --git a/xbmc/platform/ps4/MemUtils.cpp b/xbmc/platform/ps4/MemUtils.cpp
+index 64712cc58d..95990bcc35 100644
+--- a/xbmc/platform/ps4/MemUtils.cpp
++++ b/xbmc/platform/ps4/MemUtils.cpp
+@@ -18,12 +18,21 @@
+ 
+ #include <unistd.h> /* Ps4 can't write standalone headers */
+ #if defined(__ORBIS__)
++#include "PS4RamHeap.h"
+ #include <orbis/libkernel.h>
+ #else
+ #include <sys/sysctl.h> /* Ps4 can't write standalone headers */
+ #endif
+ #include <sys/types.h>
+ 
++#if defined(__ORBIS__) && defined(__clang__)
++/* OpenOrbis libkernel.h declares the trailing out-parameters of
++ * sceKernelAvailable*MemorySize() by value; the real ABI passes pointers.
++ * The cast below is the validated shim, not a type confusion. */
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wcast-function-type-mismatch"
++#endif
++
+ namespace KODI
+ {
+ namespace MEMORY
+@@ -31,6 +40,14 @@ namespace MEMORY
+ 
+ void* AlignedMalloc(size_t s, size_t alignTo)
+ {
++#if defined(__ORBIS__)
++  /* Textures and logos are large, long-lived buffers; keep them out of the
++   * flexible pool.  The arena falls back to posix_memalign when direct
++   * memory is exhausted. */
++  if (void* direct = ps4_heap_alloc_aligned(s, alignTo, "aligned"))
++    return direct;
++#endif
++
+   void* p = nullptr;
+   if (posix_memalign(&p, alignTo, s) != 0)
+     return nullptr;
+@@ -177,3 +194,7 @@ void GetMemoryStatus(MemoryStatus* buffer)
+ 
+ }
+ }
++
++#if defined(__ORBIS__) && defined(__clang__)
++#pragma clang diagnostic pop
++#endif
 diff --git a/xbmc/platform/ps4/PS4AudioSink.cpp b/xbmc/platform/ps4/PS4AudioSink.cpp
-index ac08128915..a5339245bb 100644
+index ac08128915..827170f774 100644
 --- a/xbmc/platform/ps4/PS4AudioSink.cpp
 +++ b/xbmc/platform/ps4/PS4AudioSink.cpp
-@@ -175,6 +175,8 @@ void PS4AudioSink::Shutdown()
+@@ -97,23 +97,18 @@ void PS4AudioSink::Submit(const void* pcm, std::size_t bytes)
+     return;
+ 
+   const auto* src = static_cast<const uint8_t*>(pcm);
+-  pending_.insert(pending_.end(), src, src + bytes);
+-
+-  while (pending_.size() - pending_offset_ >= chunk_bytes_)
+-  {
+-    const uint8_t* chunk = pending_.data() + pending_offset_;
+ 
+ #if defined(__ORBIS__) || defined(PS4)
+-    // Wait for the previous buffer before queueing the next one, matching
+-    // the OpenOrbis AudioOut sample.
++  // Wait for the previous buffer before queueing the next one, matching the
++  // OpenOrbis AudioOut sample.
++  const auto output = [this](const uint8_t* chunk) -> bool
++  {
+     const int waitrc = sceAudioOutOutput(port_handle_, nullptr);
+     if (waitrc < 0)
+     {
+       CLog::Log(LOGERROR, "PS4 audio: sceAudioOutOutput(wait) rc=0x{:08x}",
+                 static_cast<uint32_t>(waitrc));
+-      pending_.clear();
+-      pending_offset_ = 0;
+-      return;
++      return false;
+     }
+ 
+     const int rc = sceAudioOutOutput(port_handle_, chunk);
+@@ -121,19 +116,51 @@ void PS4AudioSink::Submit(const void* pcm, std::size_t bytes)
+     {
+       CLog::Log(LOGERROR, "PS4 audio: sceAudioOutOutput rc=0x{:08x}",
+                 static_cast<uint32_t>(rc));
+-      pending_.clear();
+-      pending_offset_ = 0;
+-      return;
++      return false;
+     }
+     if (first_submit_)
+     {
+       CLog::Log(LOGINFO, "PS4 audio: first output queued ({} bytes/chunk)", chunk_bytes_);
+       first_submit_ = false;
+     }
++    return true;
++  };
+ #else
+-    (void)chunk;
++  const auto output = [](const uint8_t*) -> bool { return true; };
+ #endif
+ 
++  // The common case is a whole number of chunks and no partial chunk left
++  // over: submit straight from the caller's buffer instead of copying it
++  // through pending_.
++  if (pending_.empty())
++  {
++    while (bytes >= chunk_bytes_)
++    {
++      if (!output(src))
++      {
++        pending_.clear();
++        pending_offset_ = 0;
++        return;
++      }
++      src += chunk_bytes_;
++      bytes -= chunk_bytes_;
++    }
++    if (bytes > 0)
++      pending_.assign(src, src + bytes);
++    pending_offset_ = 0;
++    return;
++  }
++
++  pending_.insert(pending_.end(), src, src + bytes);
++
++  while (pending_.size() - pending_offset_ >= chunk_bytes_)
++  {
++    if (!output(pending_.data() + pending_offset_))
++    {
++      pending_.clear();
++      pending_offset_ = 0;
++      return;
++    }
+     pending_offset_ += chunk_bytes_;
+   }
+ 
+@@ -175,6 +202,8 @@ void PS4AudioSink::Shutdown()
    if (port_handle_ > 0)
    {
      const int rc = sceAudioOutClose(port_handle_);
@@ -5811,7 +7557,7 @@ index ac08128915..a5339245bb 100644
      if (rc < 0)
        CLog::Log(LOGERROR, "PS4 audio: sceAudioOutClose rc=0x{:08x}",
                  static_cast<uint32_t>(rc));
-@@ -187,4 +189,9 @@ void PS4AudioSink::Shutdown()
+@@ -187,4 +216,9 @@ void PS4AudioSink::Shutdown()
    initialized_ = false;
  }
  
@@ -6022,19 +7768,20 @@ index 556e34adda..8e659fbf31 100644
    }
  
 diff --git a/xbmc/platform/ps4/PlatformFreebsd.cpp b/xbmc/platform/ps4/PlatformFreebsd.cpp
-index 333d41d393..8cbcb5a31b 100644
+index 333d41d393..014943ae34 100644
 --- a/xbmc/platform/ps4/PlatformFreebsd.cpp
 +++ b/xbmc/platform/ps4/PlatformFreebsd.cpp
-@@ -14,6 +14,8 @@
+@@ -14,57 +14,260 @@
  #include "utils/log.h"
  
  #include "platform/ps4/OptionalsReg.h"
 +#include "platform/ps4/PS4AllocTrace.h"
 +#include "platform/ps4/PS4MemCanary.h"
  #include "platform/ps4/PS4HardwareProfile.h"
++#include "platform/ps4/PS4Runtime.h"
  #include "utils/MemUtils.h"
  #include "utils/Mime.h"
-@@ -21,50 +23,250 @@
+ #include "windowing/ps4/WinSystemPs4GLES.h"
  #include "platform/ps4/CAESinkPS4.h"
  #include "platform/linux/powermanagement/LinuxPowerSyscall.h"
  
@@ -6268,7 +8015,8 @@ index 333d41d393..8cbcb5a31b 100644
    const int32_t netInit = sceNetInit();
    CLog::Log(LOGINFO, "PS4 network: sceNetInit=0x{:08x}", static_cast<uint32_t>(netInit));
 +  NativeLog("PS4HTTPNATIVE netInit=0x%08x", static_cast<uint32_t>(netInit));
-+
+ 
+-  if (netInit == 0)
 +  const int32_t netPool = sceNetPoolCreate("kodiNetPool", kPs4NetPoolSize, 0);
 +  CLog::Log(LOGINFO, "PS4 network: sceNetPoolCreate=0x{:08x}",
 +            static_cast<uint32_t>(netPool));
@@ -6282,8 +8030,7 @@ index 333d41d393..8cbcb5a31b 100644
 +      sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_SSL);
 +  (void)httpModule;
 +  (void)sslModule;
- 
--  if (netInit == 0)
++
 +  if (g_ps4NetPool > 0)
    {
 -    const int32_t netPool = sceNetPoolCreate("kodiNetPool", 4 * 1024, 0);
@@ -6300,7 +8047,7 @@ index 333d41d393..8cbcb5a31b 100644
    }
  
    const uint32_t netCtlModule =
-@@ -74,24 +276,233 @@ void InitPS4NetworkStack()
+@@ -74,24 +277,267 @@ void InitPS4NetworkStack()
    const int32_t netCtlInit = sceNetCtlInit();
    CLog::Log(LOGINFO, "PS4 network: sceNetCtlInit=0x{:08x}",
              static_cast<uint32_t>(netCtlInit));
@@ -6353,10 +8100,14 @@ index 333d41d393..8cbcb5a31b 100644
 +{
 +/* Orbis musl defaults to 128 KiB stacks; Kodi/FFmpeg threads need the same
 + * headroom as on desktop.  Keep the floor in one place so diagnostics and the
-+ * wrapper cannot disagree.  The 4 MiB floor from `de`/`dg` did not stop the
-+ * HLS crash and 34 threads × 4 MiB left `flex=0`; the measured faulting stack
-+ * used only ~20 KiB, so `di` goes back to 2 MiB and keeps the guard canary. */
-+constexpr size_t kMinThreadStackSize = 2 * 1024 * 1024;
++ * wrapper cannot disagree.  The measured HLS fault used only ~20 KiB, while
++ * 34 threads × 2 MiB still left `flex=0`; 512 KiB keeps 25× headroom and
++ * leaves the flexible pool for libc and Python allocations. */
++constexpr size_t kMinThreadStackSize = 512 * 1024;
++/* Threads inherit a 2 MiB default here; 22 of them consume 44 MiB of flex
++ * before any add-on runs.  Cap at 1 MiB: still 50x the measured HLS stack
++ * need, and frees half of that pool for libc/Python. */
++constexpr size_t kMaxThreadStackSize = 1024 * 1024;
 +
 +int g_threadFd = -1;
 +bool g_threadEnabled = false;
@@ -6370,11 +8121,14 @@ index 333d41d393..8cbcb5a31b 100644
 +{
 +  /* A thread.log from an earlier diagnostic round is enough evidence that the
 +   * console is in diagnostic mode; do not require the operator to recreate
-+   * the canary file after every package install. */
++   * the canary file after every package install.  Keep one previous session
++   * as thread.log.old so a reboot starts a clean trace. */
++  const bool hasPrevious = access("/data/kodi-ps4/thread.log", F_OK) == 0 ||
++                           access("/data/kodi-ps4/thread.log.old", F_OK) == 0;
 +  if (getenv("PS4_THREAD_CANARY") == nullptr &&
-+      access("/data/kodi-ps4/thread-canary", F_OK) != 0 &&
-+      access("/data/kodi-ps4/thread.log", F_OK) != 0)
++      access("/data/kodi-ps4/thread-canary", F_OK) != 0 && !hasPrevious)
 +    return;
++  (void)rename("/data/kodi-ps4/thread.log", "/data/kodi-ps4/thread.log.old");
 +  g_threadFd = open("/data/kodi-ps4/thread.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
 +  g_threadEnabled = g_threadFd >= 0;
 +  if (g_threadEnabled)
@@ -6467,6 +8221,31 @@ index 333d41d393..8cbcb5a31b 100644
 +  return false;
 +}
 +
++/* The main thread is not created through __wrap_pthread_create and the early
++ * publish can miss its mapping.  Query the mapping that contains the saved
++ * RSP at fault time; without this the first SIGSEGV has no usable stack and
++ * the crash log only records registers. */
++bool ResolveThreadStack(uintptr_t tid, uintptr_t rsp, uintptr_t* start, uintptr_t* end)
++{
++  if (ThreadStackLookup(tid, start, end))
++    return true;
++  if (rsp == 0)
++    return false;
++
++  OrbisKernelVirtualQueryInfo info{};
++  if (sceKernelVirtualQuery(reinterpret_cast<const void*>(rsp), 0, &info, sizeof(info)) != 0)
++    return false;
++
++  const uintptr_t stackStart = reinterpret_cast<uintptr_t>(info.unk01);
++  const uintptr_t stackEnd = reinterpret_cast<uintptr_t>(info.unk02);
++  if (!info.isStack || stackStart == 0 || stackEnd <= stackStart)
++    return false;
++
++  *start = stackStart;
++  *end = stackEnd;
++  return true;
++}
++
 +void ThreadStackGuardArm(ThreadStackGuard* guard, unsigned id)
 +{
 +  char marker = 0;
@@ -6508,6 +8287,8 @@ index 333d41d393..8cbcb5a31b 100644
 +                      guard->canary[1] == THREAD_STACK_CANARY;
 +  ThreadCanaryLog("THREAD guard-exit id=%u status=%s\n", guard->id,
 +                  intact ? "ok" : "corrupt");
++  if (!intact)
++    PS4CrashLogStack("thread-canary");
 +  /* For a recycled stack slot, leaving the lowest page PROT_NONE makes the
 +   * next thread start one page higher: the usable stack shrinks by 16 KiB
 +   * per reuse.  The thread is already returning, so restoring the page here
@@ -6538,20 +8319,30 @@ index 333d41d393..8cbcb5a31b 100644
  
    pthread_attr_t tuned;
    bool destroy = false;
-@@ -104,11 +515,46 @@ extern "C" int __wrap_pthread_create(pthread_t* thread, const pthread_attr_t* at
+@@ -104,11 +550,54 @@ extern "C" int __wrap_pthread_create(pthread_t* thread, const pthread_attr_t* at
      destroy = true;
    }
  
 +  void* stackAddr = nullptr;
 +  size_t attrSize = 0;
    size_t stackSize = 0;
+-  if (pthread_attr_getstacksize(&tuned, &stackSize) != 0 || stackSize < kMinStackSize)
+-    (void)pthread_attr_setstacksize(&tuned, kMinStackSize);
 +  (void)pthread_attr_getstack(&tuned, &stackAddr, &attrSize);
-   if (pthread_attr_getstacksize(&tuned, &stackSize) != 0 || stackSize < kMinStackSize)
-+  {
-     (void)pthread_attr_setstacksize(&tuned, kMinStackSize);
-+    stackSize = kMinStackSize;
-+  }
 +  const bool customStack = stackAddr != nullptr;
++  if (!customStack)
++  {
++    if (pthread_attr_getstacksize(&tuned, &stackSize) != 0 || stackSize < kMinStackSize)
++    {
++      (void)pthread_attr_setstacksize(&tuned, kMinStackSize);
++      stackSize = kMinStackSize;
++    }
++    if (stackSize > kMaxThreadStackSize)
++    {
++      (void)pthread_attr_setstacksize(&tuned, kMaxThreadStackSize);
++      stackSize = kMaxThreadStackSize;
++    }
++  }
  
 -  const int result = __real_pthread_create(thread, &tuned, start, arg);
 +  pthread_once(&g_threadOnce, ThreadCanaryInit);
@@ -6586,7 +8377,7 @@ index 333d41d393..8cbcb5a31b 100644
    if (destroy)
      pthread_attr_destroy(&tuned);
    return result;
-@@ -119,6 +565,420 @@ void WriteStartupTrace(const char*)
+@@ -119,6 +608,557 @@ void WriteStartupTrace(const char*)
  {
  }
  
@@ -6665,6 +8456,44 @@ index 333d41d393..8cbcb5a31b 100644
 +    close(fd);
 +}
 +
++/* Async-signal-friendly timestamp for every crash block.  gmtime_r() is
++ * reentrant in musl; keep the output single-line and bounded. */
++void PS4CrashWriteTimestamp(int sig)
++{
++  int fd = g_crashFd;
++  const bool closeAfter = fd < 0;
++  if (closeAfter)
++  {
++    fd = open(kCrashLog, O_WRONLY | O_CREAT | O_APPEND, 0644);
++    if (fd < 0)
++      return;
++  }
++
++  const time_t now = time(nullptr);
++  struct tm tmValue{};
++  char line[128];
++  int n;
++  if (gmtime_r(&now, &tmValue) != nullptr)
++  {
++    n = snprintf(line, sizeof(line), "=== crash-time %04d-%02d-%02dT%02d:%02d:%02dZ t=%lld sig=%d\n",
++                 tmValue.tm_year + 1900, tmValue.tm_mon + 1, tmValue.tm_mday, tmValue.tm_hour,
++                 tmValue.tm_min, tmValue.tm_sec, static_cast<long long>(now), sig);
++  }
++  else
++  {
++    n = snprintf(line, sizeof(line), "=== crash-time t=%lld sig=%d\n",
++                 static_cast<long long>(now), sig);
++  }
++  if (n > 0)
++  {
++    const size_t total = static_cast<size_t>(n) < sizeof(line) ? static_cast<size_t>(n)
++                                                               : sizeof(line) - 1;
++    (void)write(fd, line, total);
++  }
++  if (closeAfter)
++    close(fd);
++}
++
 +const char* CrashSignalName(int sig)
 +{
 +  switch (sig)
@@ -6687,15 +8516,18 @@ index 333d41d393..8cbcb5a31b 100644
 +      return "SIGILL";
 +    case SIGFPE:
 +      return "SIGFPE";
++    case SIGALRM:
++      return "SIGALRM";
 +    default:
 +      return "SIG";
 +  }
 +}
 +
-+/* The OpenOrbis/musl ucontext_t layout matches the kernel's.  The 2-byte
-+ * shift seen in uc-stack is the faulting RSP itself (2 mod 8), not a read
-+ * offset: the handler must keep the corrupted value so the log shows the
-+ * real stack pointer.  A shifted read can look aligned and hide it. */
++/* The Orbis kernel delivers the FreeBSD mcontext layout, not the musl one
++ * declared by the SDK.  The verified indices are mc[23]=RIP, mc[26]=RSP and
++ * mc[22]=ERR (2026-10-22, SIGSEGV @ 0x80000080); reading REG_RIP/REG_RSP
++ * returns unrelated fields such as r14/r15.  Keep the raw array in the log so
++ * RBP/RAX can be mapped when a new signal exposes a different prefix. */
 +struct CrashRegisterSnapshot
 +{
 +  uintptr_t rip{0};
@@ -6703,6 +8535,7 @@ index 333d41d393..8cbcb5a31b 100644
 +  uintptr_t rbp{0};
 +  uintptr_t rax{0};
 +  uintptr_t cr2{0};
++  uintptr_t mc[32]{};
 +  uintptr_t stackStart{0};
 +  uintptr_t stackEnd{0};
 +  bool stackKnown{false};
@@ -6711,18 +8544,48 @@ index 333d41d393..8cbcb5a31b 100644
 +CrashRegisterSnapshot CrashReadRegisters(const ucontext_t* uc)
 +{
 +  CrashRegisterSnapshot snapshot;
++  for (size_t i = 0; i < std::size(snapshot.mc); ++i)
++    snapshot.mc[i] = uc->uc_mcontext.gregs[i];
++  snapshot.rip = snapshot.mc[23];
++  snapshot.rsp = snapshot.mc[26];
++  /* Best-effort FreeBSD register slots; the raw mc[] dump is authoritative. */
++  snapshot.rbp = snapshot.mc[8];
++  snapshot.rax = snapshot.mc[6];
++  snapshot.cr2 = snapshot.mc[22];
++
 +  uintptr_t stackStart = 0;
 +  uintptr_t stackEnd = 0;
-+  snapshot.stackKnown = ThreadStackLookup(
-+      reinterpret_cast<uintptr_t>(pthread_self()), &stackStart, &stackEnd);
++  snapshot.stackKnown = ResolveThreadStack(reinterpret_cast<uintptr_t>(pthread_self()),
++                                          snapshot.rsp, &stackStart, &stackEnd);
 +  snapshot.stackStart = stackStart;
 +  snapshot.stackEnd = stackEnd;
-+  snapshot.rip = uc->uc_mcontext.gregs[REG_RIP];
-+  snapshot.rsp = uc->uc_mcontext.gregs[REG_RSP];
-+  snapshot.rbp = uc->uc_mcontext.gregs[REG_RBP];
-+  snapshot.rax = uc->uc_mcontext.gregs[REG_RAX];
-+  snapshot.cr2 = uc->uc_mcontext.gregs[REG_CR2];
 +  return snapshot;
++}
++
++void PS4CrashWriteMc(const CrashRegisterSnapshot& regs)
++{
++  int fd = g_crashFd;
++  const bool closeAfter = fd < 0;
++  if (closeAfter)
++  {
++    fd = open(kCrashLog, O_WRONLY | O_CREAT | O_APPEND, 0644);
++    if (fd < 0)
++      return;
++  }
++  char line[96];
++  for (size_t i = 0; i < std::size(regs.mc); ++i)
++  {
++    const int len = snprintf(line, sizeof(line), "  mc[%02zu]=0x%016llx\n", i,
++                             static_cast<unsigned long long>(regs.mc[i]));
++    if (len > 0)
++    {
++      const size_t total = static_cast<size_t>(len) < sizeof(line) ? static_cast<size_t>(len)
++                                                                  : sizeof(line) - 1;
++      (void)write(fd, line, total);
++    }
++  }
++  if (closeAfter)
++    close(fd);
 +}
 +
 +/* _Unwind_Backtrace() starts inside this handler, so its first frames are
@@ -6741,26 +8604,28 @@ index 333d41d393..8cbcb5a31b 100644
 +
 +  /* The signal is blocked while this handler runs: a nested fault on a
 +   * corrupted stack would terminate the process before the log is
-+   * complete, so validate every frame before reading it.  The image base is
-+   * derived from this function: the eboot is linked at 0x0 (code/data below
-+   * 0x8000000) and the heap/direct windows start at 0x2…, so the 128 MiB
-+   * range does not swallow them. */
-+  const uintptr_t anchor = reinterpret_cast<uintptr_t>(&PS4CrashWrite);
-+  const uintptr_t imageBase = anchor & ~uintptr_t(0xFFFFFFF);
-+  const uintptr_t imageEnd = imageBase + 0x8000000;
++   * complete, so validate every frame before reading it.  The eboot is
++   * linked at ELF 0x0 but loaded at runtime 0x400000 (verified against the
++   * symbol offsets on 2026-10-22); the core image ends below 0x8000000. */
++  constexpr uintptr_t kImageBase = 0x400000;
++  constexpr uintptr_t kImageEnd = 0x8000000;
++  const uintptr_t imageBase = kImageBase;
++  const uintptr_t imageEnd = kImageEnd;
 +  const uintptr_t rsp = regs.rsp;
 +  uintptr_t stackStart = 0;
 +  uintptr_t stackEnd = 0;
-+  const bool stackKnown = ThreadStackLookup(
-+      reinterpret_cast<uintptr_t>(pthread_self()), &stackStart, &stackEnd);
-+  char line[192];
++  const bool stackKnown = ResolveThreadStack(reinterpret_cast<uintptr_t>(pthread_self()), rsp,
++                                             &stackStart, &stackEnd);
++  const uintptr_t rip = regs.rip;
++  const uintptr_t ripOff = (rip >= imageBase && rip < imageEnd) ? rip - imageBase : 0;
++  char line[256];
 +  int len = snprintf(
 +      line, sizeof(line),
-+      "  uc-image base=0x%llx end=0x%llx stack=0x%llx..0x%llx rsp=0x%llx "
-+      "rsp_mod8=%u\n",
++      "  uc-image base=0x%llx end=0x%llx rip=0x%llx rip_off=0x%llx "
++      "stack=0x%llx..0x%llx rsp=0x%llx rsp_mod8=%u\n",
 +      static_cast<unsigned long long>(imageBase),
-+      static_cast<unsigned long long>(imageEnd),
-+      static_cast<unsigned long long>(stackStart),
++      static_cast<unsigned long long>(imageEnd), static_cast<unsigned long long>(rip),
++      static_cast<unsigned long long>(ripOff), static_cast<unsigned long long>(stackStart),
 +      static_cast<unsigned long long>(stackEnd), static_cast<unsigned long long>(rsp),
 +      static_cast<unsigned>(rsp & 0x7U));
 +  if (len > 0)
@@ -6826,12 +8691,44 @@ index 333d41d393..8cbcb5a31b 100644
 +      }
 +    }
 +  }
++
++  /* RBP is not trustworthy for every signal.  Scan upward from the verified
++   * RSP for words that point into the core image: this recovers the recent
++   * return addresses even when the frame chain or the saved RBP is corrupt. */
++  const size_t page = static_cast<size_t>(getpagesize());
++  if (stackKnown && page > 0 && rsp >= stackStart + page && rsp < stackEnd)
++  {
++    const uintptr_t scanStart = rsp & ~uintptr_t(7);
++    int found = 0;
++    for (uintptr_t p = scanStart;
++         p + sizeof(uintptr_t) <= stackEnd && found < 64; p += sizeof(uintptr_t))
++    {
++      const uintptr_t value = *reinterpret_cast<const uintptr_t*>(p);
++      if (value < imageBase || value >= imageEnd)
++        continue;
++      len = snprintf(line, sizeof(line), "  uc-scan[%02d] @0x%llx = 0x%llx\n", found++,
++                     static_cast<unsigned long long>(p),
++                     static_cast<unsigned long long>(value));
++      if (len > 0)
++      {
++        const size_t total = static_cast<size_t>(len) < sizeof(line)
++                                 ? static_cast<size_t>(len)
++                                 : sizeof(line) - 1;
++        (void)write(fd, line, total);
++      }
++    }
++  }
 +  if (closeAfter)
 +    close(fd);
 +}
 +
 +void PS4CrashHandler(int sig, siginfo_t* info, void* context)
 +{
++  /* Persist the last free pointers/callers before anything that can fault
++   * again.  The buffer is a fixed ring, so this is async-signal-safe. */
++  PS4FreeTraceDump();
++  PS4CrashWriteTimestamp(sig);
++
 +  /* The PS4 kernel has delivered a non-canonical siginfo pointer (observed
 +   * as 1) on at least one SIGSEGV.  Do not turn the diagnostic handler into
 +   * a second fault: only dereference a plausible, aligned user pointer. */
@@ -6871,6 +8768,7 @@ index 333d41d393..8cbcb5a31b 100644
 +        static_cast<unsigned long long>(regs.stackEnd));
 +    if (length > 0)
 +      PS4CrashWrite(tag, 0, nullptr, false);
++    PS4CrashWriteMc(regs);
 +    PS4CrashWriteCallerFrames(regs);
 +  }
 +
@@ -6891,12 +8789,14 @@ index 333d41d393..8cbcb5a31b 100644
 +
 +void PS4NewHandler()
 +{
++  PS4CrashWriteTimestamp(0);
 +  PS4CrashWrite("new_handler");
 +  abort();
 +}
 +
 +void PS4TerminateHandler()
 +{
++  PS4CrashWriteTimestamp(0);
 +  PS4CrashWrite("terminate");
 +  abort();
 +}
@@ -6956,6 +8856,13 @@ index 333d41d393..8cbcb5a31b 100644
 +  PS4MemMapSnapshot("alloc-fail");
 +}
 +
++void PS4CrashLogStack(const char* tag)
++{
++  /* Same fd and writer as the signal path.  _Unwind_Backtrace() is safe
++   * from a normal thread; the signal handler has its own saved-frame path. */
++  PS4CrashWrite(tag ? tag : "stack", 0, nullptr, true);
++}
++
 +void InstallPS4CrashHandler()
 +{
 +  /* Diagnostic switch: create /data/kodi-ps4/crash-handler over FTP (or set
@@ -6963,9 +8870,27 @@ index 333d41d393..8cbcb5a31b 100644
 +  if (!getenv("PS4_CRASH_HANDLER") && access("/data/kodi-ps4/crash-handler", F_OK) != 0)
 +    return;
 +
-+  /* Keep the log descriptor open before any signal can arrive. */
++  /* One crash log per boot.  Archive the previous session before opening the
++   * new descriptor; rotating a live log would leave g_crashFd pointing at the
++   * old inode and mix sessions. */
 +  if (g_crashFd < 0)
++  {
++    (void)rename(kCrashLog, "/data/kodi-ps4/crash.log.old");
 +    g_crashFd = open(kCrashLog, O_WRONLY | O_CREAT | O_APPEND, 0644);
++  }
++
++  /* The main thread never goes through __wrap_pthread_create; publish its
++   * stack range so the crash handler can scan return addresses on the
++   * main-thread fault.  ResolveThreadStack also falls back to the mapping
++   * that contains the current stack pointer if the early query misses it. */
++  {
++    int marker = 0;
++    uintptr_t stackStart = 0;
++    uintptr_t stackEnd = 0;
++    if (ResolveThreadStack(reinterpret_cast<uintptr_t>(pthread_self()),
++                           reinterpret_cast<uintptr_t>(&marker), &stackStart, &stackEnd))
++      ThreadStackPublish(reinterpret_cast<uintptr_t>(pthread_self()), stackStart, stackEnd);
++  }
 +
 +  static char altstack[64 * 1024] __attribute__((aligned(64)));
 +  stack_t ss = {};
@@ -6978,7 +8903,10 @@ index 333d41d393..8cbcb5a31b 100644
 +  sa.__sa_handler.__sa_sigaction = PS4CrashHandler;
 +  sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART;
 +  sigemptyset(&sa.sa_mask);
-+  for (const int sig : {SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE, 10, 12})
++  /* SIGSYS (12) is not installed: PS4 returns it for the normal _exit()
++   * syscall, which would write a false crash block on every clean shutdown.
++   * A real invalid syscall still reaches the system crash report. */
++  for (const int sig : {SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE, 10})
 +    (void)sigaction(sig, &sa, nullptr);
 +
 +  std::set_new_handler(PS4NewHandler);
@@ -7007,18 +8935,7 @@ index 333d41d393..8cbcb5a31b 100644
  void PreparePS4Environment()
  {
    // The PS4 does not set HOME, the Kodi profile is kept next to the
-@@ -151,6 +1011,7 @@ bool CPlatformPs4::InitStageOne()
- {
- 
-   PreparePS4Environment();
-+  PS4MemCanaryStart();
- 
-   // Initialise the MIME table early, while memory is still available.
-   CMime::GetMimeType("jpg");
-diff --git a/xbmc/platform/ps4/PlatformFreebsd.cpp b/xbmc/platform/ps4/PlatformFreebsd.cpp
---- a/xbmc/platform/ps4/PlatformFreebsd.cpp
-+++ b/xbmc/platform/ps4/PlatformFreebsd.cpp
-@@ -986,6 +986,18 @@
+@@ -126,6 +1166,18 @@ void PreparePS4Environment()
    if (!getenv("HOME"))
      setenv("HOME", "/data/kodi-ps4", 1);
  
@@ -7037,154 +8954,64 @@ diff --git a/xbmc/platform/ps4/PlatformFreebsd.cpp b/xbmc/platform/ps4/PlatformF
    // The resources of the application (skins, system files) are shipped in
    // the package and mounted read only.  Kodi looks for them before the
    // platform is initialised, so the variable has to be set from main().
-diff --git a/xbmc/platform/ps4/PlatformFreebsd.cpp b/xbmc/platform/ps4/PlatformFreebsd.cpp
-index 44ce09ff69..36e8ba4d32 100644
---- a/xbmc/platform/ps4/PlatformFreebsd.cpp
-+++ b/xbmc/platform/ps4/PlatformFreebsd.cpp
-@@ -662,15 +662,18 @@ const char* CrashSignalName(int sig)
-       return "SIGILL";
-     case SIGFPE:
-       return "SIGFPE";
-+    case SIGALRM:
-+      return "SIGALRM";
-     default:
-       return "SIG";
+@@ -142,6 +1194,11 @@ void PreparePS4Environment()
    }
  }
  
--/* The OpenOrbis/musl ucontext_t layout matches the kernel's.  The 2-byte
-- * shift seen in uc-stack is the faulting RSP itself (2 mod 8), not a read
-- * offset: the handler must keep the corrupted value so the log shows the
-- * real stack pointer.  A shifted read can look aligned and hide it. */
-+/* The Orbis kernel delivers the FreeBSD mcontext layout, not the musl one
-+ * declared by the SDK.  The verified indices are mc[23]=RIP, mc[26]=RSP and
-+ * mc[22]=ERR (2026-10-22, SIGSEGV @ 0x80000080); reading REG_RIP/REG_RSP
-+ * returns unrelated fields such as r14/r15.  Keep the raw array in the log so
-+ * RBP/RAX can be mapped when a new signal exposes a different prefix. */
- struct CrashRegisterSnapshot
- {
-   uintptr_t rip{0};
-@@ -678,6 +681,7 @@ struct CrashRegisterSnapshot
-   uintptr_t rbp{0};
-   uintptr_t rax{0};
-   uintptr_t cr2{0};
-+  uintptr_t mc[32]{};
-   uintptr_t stackStart{0};
-   uintptr_t stackEnd{0};
-   bool stackKnown{false};
-@@ -692,14 +696,43 @@ CrashRegisterSnapshot CrashReadRegisters(const ucontext_t* uc)
-       reinterpret_cast<uintptr_t>(pthread_self()), &stackStart, &stackEnd);
-   snapshot.stackStart = stackStart;
-   snapshot.stackEnd = stackEnd;
--  snapshot.rip = uc->uc_mcontext.gregs[REG_RIP];
--  snapshot.rsp = uc->uc_mcontext.gregs[REG_RSP];
--  snapshot.rbp = uc->uc_mcontext.gregs[REG_RBP];
--  snapshot.rax = uc->uc_mcontext.gregs[REG_RAX];
--  snapshot.cr2 = uc->uc_mcontext.gregs[REG_CR2];
-+  for (size_t i = 0; i < std::size(snapshot.mc); ++i)
-+    snapshot.mc[i] = uc->uc_mcontext.gregs[i];
-+  snapshot.rip = snapshot.mc[23];
-+  snapshot.rsp = snapshot.mc[26];
-+  /* Best-effort FreeBSD register slots; the raw mc[] dump is authoritative. */
-+  snapshot.rbp = snapshot.mc[8];
-+  snapshot.rax = snapshot.mc[6];
-+  snapshot.cr2 = snapshot.mc[22];
-   return snapshot;
- }
- 
-+void PS4CrashWriteMc(const CrashRegisterSnapshot& regs)
++CPlatformPs4::~CPlatformPs4()
 +{
-+  int fd = g_crashFd;
-+  const bool closeAfter = fd < 0;
-+  if (closeAfter)
-+  {
-+    fd = open(kCrashLog, O_WRONLY | O_CREAT | O_APPEND, 0644);
-+    if (fd < 0)
-+      return;
-+  }
-+  char line[96];
-+  for (size_t i = 0; i < std::size(regs.mc); ++i)
-+  {
-+    const int len = snprintf(line, sizeof(line), "  mc[%02zu]=0x%016llx\n", i,
-+                             static_cast<unsigned long long>(regs.mc[i]));
-+    if (len > 0)
-+    {
-+      const size_t total = static_cast<size_t>(len) < sizeof(line) ? static_cast<size_t>(len)
-+                                                                  : sizeof(line) - 1;
-+      (void)write(fd, line, total);
-+    }
-+  }
-+  if (closeAfter)
-+    close(fd);
++  PS4RuntimeShutdown();
 +}
 +
- /* _Unwind_Backtrace() starts inside this handler, so its first frames are
-  * the handler's own writers, never the faulting caller.  Walk the saved
-  * frame chain from the signal context instead. */
-@@ -716,13 +749,13 @@ void PS4CrashWriteCallerFrames(const CrashRegisterSnapshot& regs)
+ CPlatform* CPlatform::CreateInstance()
+ {
+   return new CPlatformPs4();
+@@ -149,20 +1206,32 @@ CPlatform* CPlatform::CreateInstance()
  
-   /* The signal is blocked while this handler runs: a nested fault on a
-    * corrupted stack would terminate the process before the log is
--   * complete, so validate every frame before reading it.  The image base is
--   * derived from this function: the eboot is linked at 0x0 (code/data below
--   * 0x8000000) and the heap/direct windows start at 0x2…, so the 128 MiB
--   * range does not swallow them. */
--  const uintptr_t anchor = reinterpret_cast<uintptr_t>(&PS4CrashWrite);
--  const uintptr_t imageBase = anchor & ~uintptr_t(0xFFFFFFF);
--  const uintptr_t imageEnd = imageBase + 0x8000000;
-+   * complete, so validate every frame before reading it.  The eboot is
-+   * linked at ELF 0x0 but loaded at runtime 0x400000 (verified against the
-+   * symbol offsets on 2026-10-22); the core image ends below 0x8000000. */
-+  constexpr uintptr_t kImageBase = 0x400000;
-+  constexpr uintptr_t kImageEnd = 0x8000000;
-+  const uintptr_t imageBase = kImageBase;
-+  const uintptr_t imageEnd = kImageEnd;
-   const uintptr_t rsp = regs.rsp;
-   uintptr_t stackStart = 0;
-   uintptr_t stackEnd = 0;
-@@ -801,6 +834,33 @@ void PS4CrashWriteCallerFrames(const CrashRegisterSnapshot& regs)
-       }
-     }
-   }
+ bool CPlatformPs4::InitStageOne()
+ {
++  PS4RuntimeBootTrace("initstage1-enter", true);
+ 
+   PreparePS4Environment();
++  PS4RuntimeBootTrace("env-ok");
 +
-+  /* RBP is not trustworthy for every signal.  Scan upward from the verified
-+   * RSP for words that point into the core image: this recovers the recent
-+   * return addresses even when the frame chain or the saved RBP is corrupt. */
-+  const size_t page = static_cast<size_t>(getpagesize());
-+  if (stackKnown && page > 0 && rsp >= stackStart + page && rsp < stackEnd)
-+  {
-+    const uintptr_t scanStart = rsp & ~uintptr_t(7);
-+    int found = 0;
-+    for (uintptr_t p = scanStart;
-+         p + sizeof(uintptr_t) <= stackEnd && found < 64; p += sizeof(uintptr_t))
-+    {
-+      const uintptr_t value = *reinterpret_cast<const uintptr_t*>(p);
-+      if (value < imageBase || value >= imageEnd)
-+        continue;
-+      len = snprintf(line, sizeof(line), "  uc-scan[%02d] @0x%llx = 0x%llx\n", found++,
-+                     static_cast<unsigned long long>(p),
-+                     static_cast<unsigned long long>(value));
-+      if (len > 0)
-+      {
-+        const size_t total = static_cast<size_t>(len) < sizeof(line)
-+                                 ? static_cast<size_t>(len)
-+                                 : sizeof(line) - 1;
-+        (void)write(fd, line, total);
-+      }
-+    }
-+  }
-   if (closeAfter)
-     close(fd);
- }
-@@ -846,6 +906,7 @@ void PS4CrashHandler(int sig, siginfo_t* info, void* context)
-         static_cast<unsigned long long>(regs.stackEnd));
-     if (length > 0)
-       PS4CrashWrite(tag, 0, nullptr, false);
-+    PS4CrashWriteMc(regs);
-     PS4CrashWriteCallerFrames(regs);
-   }
++  /* Start the runtime after Kodi's logger is initialised (CApplication::
++   * Create); a failure there then leaves a log instead of an unexplained
++   * crash before the first line.  The heap itself initialises lazily. */
++  PS4RuntimeBootTrace("runtime-deferred");
  
-
+   // Initialise the MIME table early, while memory is still available.
+   CMime::GetMimeType("jpg");
++  PS4RuntimeBootTrace("mime-ok");
+ 
+   InitPS4NetworkStack();
++  PS4RuntimeBootTrace("network-ok");
+ 
+   KODI::PLATFORM::PS4::ProbeHardwareProfileEarly();
++  PS4RuntimeBootTrace("profile-ok");
+ 
+   if (!CPlatformPosix::InitStageOne())
+   {
++    PS4RuntimeBootTrace("initstage1-fail");
+     return false;
+   }
++  PS4RuntimeBootTrace("initstage1-ok");
+ 
+   setenv("OS", "Linux", true); // for python scripts that check the OS
+ 
+diff --git a/xbmc/platform/ps4/PlatformFreebsd.h b/xbmc/platform/ps4/PlatformFreebsd.h
+index fc4f361a0a..0f03dbb421 100644
+--- a/xbmc/platform/ps4/PlatformFreebsd.h
++++ b/xbmc/platform/ps4/PlatformFreebsd.h
+@@ -17,7 +17,7 @@ class CPlatformPs4 : public CPlatformPosix
+ {
+ public:
+   CPlatformPs4() = default;
+-  ~CPlatformPs4() override = default;
++  ~CPlatformPs4() override;
+ 
+   bool InitStageOne() override;
+ 
 diff --git a/xbmc/platform/ps4/PlatformPs4.h b/xbmc/platform/ps4/PlatformPs4.h
 index e23c877336..90f184437c 100644
 --- a/xbmc/platform/ps4/PlatformPs4.h
@@ -7523,17 +9350,45 @@ index d339084f65..b385637a84 100644
  #endif
      if (setting->second.setting->IsReference())
        return GetSetting(setting->second.setting->GetReferencedId());
+diff --git a/xbmc/utils/MathUtils.h b/xbmc/utils/MathUtils.h
+index 23513f245c..daca9e17c0 100644
+--- a/xbmc/utils/MathUtils.h
++++ b/xbmc/utils/MathUtils.h
+@@ -209,7 +209,7 @@ namespace MathUtils
+   template<typename FloatT>
+   inline bool FloatEquals(FloatT f1, FloatT f2, FloatT maxDelta)
+   {
+-    return (std::abs(f2 - f1) < maxDelta);
++    return (std::fabs(f2 - f1) < maxDelta);
+   }
+ 
+   /*!
+diff --git a/xbmc/utils/StringUtils.cpp b/xbmc/utils/StringUtils.cpp
+index 88cb759c99..3b9e8c6e75 100644
+--- a/xbmc/utils/StringUtils.cpp
++++ b/xbmc/utils/StringUtils.cpp
+@@ -1481,7 +1481,7 @@ long StringUtils::TimeStringToSeconds(std::string_view timeString)
+ std::string StringUtils::SecondsToTimeString(long seconds, TIME_FORMAT format)
+ {
+   const bool isNegative = seconds < 0;
+-  seconds = std::abs(seconds);
++  seconds = std::labs(seconds);
+ 
+   std::string strHMS;
+   if (format == TIME_FORMAT_SECS)
 diff --git a/xbmc/windowing/ps4/WinSystemPs4GLES.cpp b/xbmc/windowing/ps4/WinSystemPs4GLES.cpp
-index e8d4a7f431..b74225d192 100644
+index e8d4a7f431..2ec3900f3b 100644
 --- a/xbmc/windowing/ps4/WinSystemPs4GLES.cpp
 +++ b/xbmc/windowing/ps4/WinSystemPs4GLES.cpp
-@@ -10,10 +10,16 @@
+@@ -10,10 +10,18 @@
  
  #include "VideoSyncPs4.h"
  #include "ServiceBroker.h"
 +#include "cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodec.h"
  #include "cores/VideoPlayer/VideoRenderers/LinuxRendererGLES.h"
  #include "cores/VideoPlayer/VideoRenderers/RenderFactory.h"
++#include "cores/RetroPlayer/process/egl/RPProcessInfoEGL.h"
++#include "cores/RetroPlayer/rendering/VideoRenderers/RPRendererOpenGLES.h"
  #include "filesystem/CurlFile.h"
 +#include "guilib/GUIComponent.h"
 +#include "guilib/GUIWindowManager.h"
@@ -7544,7 +9399,12 @@ index e8d4a7f431..b74225d192 100644
  #include "settings/DisplaySettings.h"
  #include "utils/log.h"
  #include "windowing/GraphicContext.h"
-@@ -34,6 +40,7 @@ extern "C" {
+@@ -30,10 +38,12 @@ extern "C" {
+ 
+ #include <cstdio>
+ #include <cstring>
++#include <memory>
+ #include <sys/resource.h>
  
  #if defined(__ORBIS__)
  extern "C" uint64_t glShimGetVideoOutCapability(void);
@@ -7552,7 +9412,7 @@ index e8d4a7f431..b74225d192 100644
  
  static bool HideSystemSplash()
  {
-@@ -47,6 +54,37 @@ static void HideSystemSplashBeforeFirstFrame()
+@@ -47,6 +57,37 @@ static void HideSystemSplashBeforeFirstFrame()
  {
    HideSystemSplash();
  }
@@ -7590,7 +9450,7 @@ index e8d4a7f431..b74225d192 100644
  #endif
  
  namespace KODI
-@@ -139,11 +177,36 @@ bool CWinSystemPs4GLES::CreateSurfaceAndContext()
+@@ -139,17 +180,52 @@ bool CWinSystemPs4GLES::CreateSurfaceAndContext()
  
  #endif // __ORBIS__
  
@@ -7627,7 +9487,23 @@ index e8d4a7f431..b74225d192 100644
    // The video renderer registers itself through the factory; without this the
    // "default" entry is missing and CRenderManager::Configure() has no renderer,
    // so video playback stays on the GUI/busy dialog and never paints a frame.
-@@ -205,6 +268,8 @@ void CWinSystemPs4GLES::UpdateResolutions()
+   VIDEOPLAYER::CRendererFactory::ClearRenderer();
+   CLinuxRendererGLES::Register();
+ 
++  // RetroPlayer needs a process-info control and a GLES renderer factory.
++  // The platform-specific backends (X11, GBM, Android, ...) register theirs
++  // from their window system; PS4 uses the EGL/GLES shim, so register the
++  // same pair here.  Without this every game aborts with "No process control
++  // registered" before the core is loaded.
++  RETRO::CRPProcessInfo::RegisterProcessControl([]() -> std::unique_ptr<RETRO::CRPProcessInfo> {
++    return std::make_unique<RETRO::CRPProcessInfoEGL>("PS4");
++  });
++  RETRO::CRPProcessInfo::RegisterRendererFactory(new RETRO::CRendererFactoryOpenGLES);
++
+ #if defined(__ORBIS__)
+   if (!InitDisplay())
+     return false;
+@@ -205,6 +281,8 @@ void CWinSystemPs4GLES::UpdateResolutions()
    else if (profile.videoValid && profile.refreshRate > 60.0 && profile.refreshRate <= 120.0)
      refresh = 59.94; // renderer is still 1080p60; do not chase 120 Hz yet
  
@@ -7636,7 +9512,7 @@ index e8d4a7f431..b74225d192 100644
    RESOLUTION_INFO res{};
    res.iWidth = 1920;
    res.iHeight = 1080;
-@@ -215,10 +280,21 @@ void CWinSystemPs4GLES::UpdateResolutions()
+@@ -215,10 +293,21 @@ void CWinSystemPs4GLES::UpdateResolutions()
    res.bFullScreen = true;
    res.strMode = profile.videoWidth > 1920 || profile.videoHeight > 1080 ? "Full 1080p (TV 4K)"
                                                                          : "Full 1080p@60";
@@ -7659,7 +9535,7 @@ index e8d4a7f431..b74225d192 100644
  }
  
  bool CWinSystemPs4GLES::DestroyWindowSystem()
-@@ -256,6 +332,7 @@ bool CWinSystemPs4GLES::CreateNewWindow(const std::string& name, bool fullScreen
+@@ -256,6 +345,7 @@ bool CWinSystemPs4GLES::CreateNewWindow(const std::string& name, bool fullScreen
    res.iScreenHeight = res.iHeight;
    res.bFullScreen = true;
    res.fRefreshRate = res.fRefreshRate > 0.0f ? res.fRefreshRate : 59.94f;
@@ -7667,7 +9543,7 @@ index e8d4a7f431..b74225d192 100644
  
  #endif
  
-@@ -288,6 +365,19 @@ bool CWinSystemPs4GLES::SetFullScreen(bool fullScreen, RESOLUTION_INFO& res,
+@@ -288,6 +378,19 @@ bool CWinSystemPs4GLES::SetFullScreen(bool fullScreen, RESOLUTION_INFO& res,
      m_width = res.iWidth;
      m_height = res.iHeight;
    }
@@ -7687,7 +9563,7 @@ index e8d4a7f431..b74225d192 100644
    return true;
  }
  
-@@ -341,10 +431,49 @@ void CWinSystemPs4GLES::SetVSyncImpl(bool enable)
+@@ -341,10 +444,49 @@ void CWinSystemPs4GLES::SetVSyncImpl(bool enable)
  #endif
  }
  
@@ -7777,235 +9653,3 @@ index bcf6efb3f3..dd7976695c 100644
  };
  
  } // namespace PS4
-
-diff --git a/lib/libUPnP/Neptune/Source/System/Bsd/NptBsdNetwork.cpp b/lib/libUPnP/Neptune/Source/System/Bsd/NptBsdNetwork.cpp
-index 6208185e50..063a4da9cb 100644
---- a/lib/libUPnP/Neptune/Source/System/Bsd/NptBsdNetwork.cpp
-+++ b/lib/libUPnP/Neptune/Source/System/Bsd/NptBsdNetwork.cpp
-@@ -32,6 +32,10 @@
- #include "NptConstants.h"
- #include "NptSockets.h"
- 
-+#if defined(__ORBIS__)
-+#include <orbis/NetCtl.h>
-+#endif
-+
- #if defined(NPT_CONFIG_HAVE_NET_IF_DL_H)
- #include <net/if_dl.h>
- #endif
-@@ -208,7 +212,66 @@ NPT_IpAddress::Parse(const char* name)
- }
- #endif
- 
--#if defined(NPT_CONFIG_HAVE_GETIFADDRS)
-+#if defined(__ORBIS__)
-+/*----------------------------------------------------------------------
-+|   NPT_NetworkInterface::GetNetworkInterfaces (Orbis)
-++---------------------------------------------------------------------*/
-+/* Orbis' getifaddrs() ends in the routing socket and returns
-+ * EPROTONOSUPPORT, which aborts the SSDP listen task and leaves the UPnP
-+ * control point half-started.  NetCtl already knows the active connection;
-+ * build the single interface the console exposes from it.  Generic: no
-+ * address, interface name or port is hardcoded. */
-+NPT_Result
-+NPT_NetworkInterface::GetNetworkInterfaces(NPT_List<NPT_NetworkInterface*>& interfaces)
-+{
-+    interfaces.Clear();
-+
-+    OrbisNetCtlInfo info;
-+    if (sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_IP_ADDRESS, &info) != 0 ||
-+        info.ip_address[0] == '\0') {
-+        return NPT_ERROR_BASE_UNIX-EPROTONOSUPPORT;
-+    }
-+
-+    NPT_IpAddress primary;
-+    if (NPT_FAILED(primary.Parse(info.ip_address))) {
-+        return NPT_ERROR_INVALID_PARAMETERS;
-+    }
-+
-+    NPT_IpAddress netmask;
-+    if (sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_NETMASK, &info) != 0 ||
-+        NPT_FAILED(netmask.Parse(info.netmask))) {
-+        netmask.Parse("255.255.255.0");
-+    }
-+
-+    NPT_IpAddress broadcast;
-+    const unsigned long mask = netmask.AsLong();
-+    broadcast.Set((primary.AsLong() & mask) | ~mask);
-+
-+    unsigned char mac[6] = {0};
-+    unsigned int mac_length = 0;
-+    if (sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_ETHER_ADDR, &info) == 0) {
-+        NPT_CopyMemory(mac, info.ether_addr, sizeof(mac));
-+        mac_length = sizeof(mac);
-+    }
-+
-+    const char* name = "eth0";
-+    if (sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_DEVICE, &info) == 0 && info.device != 0) {
-+        name = "wlan0";
-+    }
-+
-+    NPT_MacAddress mac_address(NPT_MacAddress::TYPE_ETHERNET, mac, mac_length);
-+    NPT_NetworkInterface* iface = new NPT_NetworkInterface(
-+        name, mac_address,
-+        NPT_NETWORK_INTERFACE_FLAG_BROADCAST | NPT_NETWORK_INTERFACE_FLAG_MULTICAST);
-+    if (iface == NULL) {
-+        return NPT_ERROR_OUT_OF_MEMORY;
-+    }
-+    iface->AddAddress(NPT_NetworkInterfaceAddress(primary, broadcast, NPT_IpAddress::Any,
-+                                                  netmask));
-+    interfaces.Add(iface);
-+    return NPT_SUCCESS;
-+}
-+#elif defined(NPT_CONFIG_HAVE_GETIFADDRS)
- /*----------------------------------------------------------------------
- |   NPT_NetworkInterface::GetNetworkInterfaces
- +---------------------------------------------------------------------*/
-
-diff --git a/xbmc/application/ApplicationMessageHandling.cpp b/xbmc/application/ApplicationMessageHandling.cpp
-index e18f4c7104..e6ae7e6f53 100644
---- a/xbmc/application/ApplicationMessageHandling.cpp
-+++ b/xbmc/application/ApplicationMessageHandling.cpp
-@@ -822,7 +822,14 @@ bool CApplicationMessageHandling::OnMessage(const CGUIMessage& message)
-     case GUI_MSG_PLAYBACK_ERROR:
-       // The slideshow skips a video that won't play
-       if (!CServiceBroker::GetGUI()->GetWindowManager().IsWindowActive(WINDOW_SLIDESHOW))
-+      {
-+        /* The failed player may still be flagged as rendering the video
-+         * layer while the error dialog opens.  Clear it and force a repaint
-+         * so the modal is not skipped/covered by a black video frame. */
-+        CServiceBroker::GetDataCacheCore().SetVideoRender(false);
-+        CServiceBroker::GetGUI()->GetWindowManager().MarkDirty();
-         MESSAGING::HELPERS::ShowOKDialogText(CVariant{16026}, CVariant{16027});
-+      }
-       return true;
- 
-     case GUI_MSG_PLAYLISTPLAYER_STARTED:
-
-diff --git a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStream.h b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStream.h
-index 2cf54081af..cdb0f7f056 100644
---- a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStream.h
-+++ b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStream.h
-@@ -16,6 +16,7 @@
- #include "utils/Geometry.h"
- #include "video/VideoInfoTag.h"
- 
-+#include <atomic>
- #include <chrono>
- #include <cstdint>
- #include <string>
-@@ -180,7 +181,9 @@ public:
-   virtual std::string GetFileName();
-   virtual CURL GetURL();
-   virtual ENextStream NextStream() { return NEXTSTREAM_NONE; }
--  virtual void Abort() {}
-+  // may be called from another thread; the demuxer stops reading once it's set
-+  virtual void Abort() { m_aborted = true; }
-+  bool Aborted() const { return m_aborted; }
-   virtual int GetBlockSize() { return 0; }
-   virtual bool CanSeek() { return true; } //! @todo drop this
-   virtual bool CanPause() { return false; }
-@@ -292,4 +295,5 @@ protected:
-   CFileItem m_item;
-   bool m_contentLookup;
-   bool m_realtime;
-+  std::atomic_bool m_aborted{false};
- };
-
-diff --git a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp
-index a74cc27163..1f08b710db 100644
---- a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp
-+++ b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp
-@@ -86,11 +86,6 @@ CDVDInputStreamBluray::~CDVDInputStreamBluray()
-   Close();
- }
- 
--void CDVDInputStreamBluray::Abort()
--{
--  m_aborted = true;
--}
--
- bool CDVDInputStreamBluray::IsEOF()
- {
-   return false;
-
-diff --git a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.h b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.h
-index 5a0ebf3d1e..173132ff44 100644
---- a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.h
-+++ b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.h
-@@ -15,7 +15,6 @@
- #include "filesystem/UDFContext.h"
- #endif
- 
--#include <atomic>
- #include <chrono>
- #include <list>
- #include <memory>
-@@ -67,7 +66,6 @@ public:
-   int Read(uint8_t* buf, int buf_size) override;
-   int ReadBlocks(uint8_t* buf, int lba, int num_blocks);
-   int64_t Seek(int64_t offset, int whence) override;
--  void Abort() override;
-   bool IsEOF() override;
-   int64_t GetLength() override;
-   int GetBlockSize() override { return 6144; }
-@@ -201,9 +199,6 @@ protected:
-     HOLD_STILL,
-     HOLD_ERROR,
-   } m_hold = HOLD_NONE;
--  //! Set by Abort() from the thread closing the player. Kept apart from m_hold, which playback
--  //! events overwrite
--  std::atomic<bool> m_aborted{false};
-   //! Units libbluray has failed to read since it last returned data
-   unsigned int m_readErrors = 0;
-   BD_EVENT m_event;
-
-diff --git a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamFFmpeg.cpp b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamFFmpeg.cpp
-index 24d4551016..384d820de2 100644
---- a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamFFmpeg.cpp
-+++ b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamFFmpeg.cpp
-@@ -38,8 +38,6 @@ bool CDVDInputStreamFFmpeg::Open()
-   if (!CDVDInputStream::Open())
-     return false;
- 
--  m_aborted = false;
--
-   if (StringUtils::CompareNoCase(m_item.GetDynPath(), "udp://", 6) == 0 ||
-       StringUtils::CompareNoCase(m_item.GetDynPath(), "rtp://", 6) == 0)
-   {
-
-diff --git a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamFFmpeg.h b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamFFmpeg.h
-index a3ea4d7ef3..cb8994e7dc 100644
---- a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamFFmpeg.h
-+++ b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamFFmpeg.h
-@@ -24,9 +24,6 @@ public:
-   int64_t GetLength() override;
-   std::string GetFileName() override;
- 
--  void  Abort() override { m_aborted = true;  }
--  bool Aborted() { return m_aborted;  }
--
-   const CFileItem& GetItem() const { return m_item; }
- 
-   std::string GetProxyType() const;
-@@ -34,7 +31,4 @@ public:
-   uint16_t GetProxyPort() const;
-   std::string GetProxyUser() const;
-   std::string GetProxyPassword() const;
--
--protected:
--  bool m_aborted = false;
- };
-
-diff --git a/xbmc/cores/VideoPlayer/DVDInputStreams/InputStreamMultiSource.cpp b/xbmc/cores/VideoPlayer/DVDInputStreams/InputStreamMultiSource.cpp
-index 9dcbffdf4e..8a19304c3f 100644
---- a/xbmc/cores/VideoPlayer/DVDInputStreams/InputStreamMultiSource.cpp
-+++ b/xbmc/cores/VideoPlayer/DVDInputStreams/InputStreamMultiSource.cpp
-@@ -29,6 +29,7 @@ CInputStreamMultiSource::~CInputStreamMultiSource()
- 
- void CInputStreamMultiSource::Abort()
- {
-+  CDVDInputStream::Abort();
-   for (const auto& iter : m_InputStreams)
-     iter->Abort();
- }

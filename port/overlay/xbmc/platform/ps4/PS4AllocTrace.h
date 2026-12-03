@@ -20,6 +20,18 @@ void PS4AllocTraceWrite(std::size_t size, const void* caller);
  * rare and the size/caller is the key evidence for the OOM crashes. */
 void PS4AllocFailureWrite(std::size_t size, const void* caller);
 
+/* Append a bounded backtrace (and the crash-log context) for a diagnostic
+ * event such as a canary hit or an allocator failure.  Uses the same
+ * pre-opened crash.log descriptor as the signal handler. */
+void PS4CrashLogStack(const char* tag);
+
+/* Diagnostic free ring: when /data/kodi-ps4/free-trace (or
+ * PS4_FREE_TRACE=1) exists, record the last free pointers and callers in a
+ * fixed ring.  The signal handler dumps it to free-trace.log before trying
+ * to unwind, so an invalid free still leaves the caller. */
+void PS4FreeTraceRecord(void* pointer, const void* caller);
+void PS4FreeTraceDump();
+
 /* Diagnostic memory map: when /data/kodi-ps4/mem-map (or PS4_MEM_MAP=1)
  * exists, track live allocations by immediate caller and append a snapshot
  * (live bytes + growth since the previous snapshot, top callers) to

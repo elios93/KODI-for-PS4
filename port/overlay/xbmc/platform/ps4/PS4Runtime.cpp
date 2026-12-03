@@ -1,0 +1,447 @@
+/*
+ *  Copyright (C) 2026 Team Kodi
+ *  This file is part of Kodi - https://kodi.tv
+ *
+ *  SPDX-License-Identifier: GPL-2.0-or-later
+ *  See LICENSES/README.md for more information.
+ */
+
+#include "PS4Runtime.h"
+
+#include "PS4BulkMemory.h"
+#include "PS4HardwareProfile.h"
+#include "PS4MemCanary.h"
+#include "PS4OwnerHooks.h"
+#include "PS4OwnerLimits.h"
+#include "PS4OwnerRegistry.h"
+#include "PS4Perf.h"
+#include "PS4RamHeap.h"
+#include "PS4RamProbe.h"
+#include "PS4Safety.h"
+#include "ServiceBroker.h"
+#include "messaging/ApplicationMessenger.h"
+#include "utils/MemUtils.h"
+#include "utils/log.h"
+
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include <fcntl.h>
+#include <pthread.h>
+#include <unistd.h>
+
+#if defined(__ORBIS__)
+extern "C" void PS4CryptoSetDirectAllocator();
+#endif
+
+namespace
+{
+
+std::atomic<bool> g_started{false};
+std::atomic<bool> g_shuttingDown{false};
+
+/* Lifecycle owner registry: one entry per add-on ID.  It records create,
+ * instance, destroy and memory transitions so the runtime can detect
+ * orphaned destroys or duplicate creates before they turn into a double
+ * free, and can hold each add-on to a direct-memory budget. */
+ps4owner::Registry g_ownerRegistry;
+
+constexpr int kOwnerStackDepth = 16;
+constexpr uint64_t kMegabyte = 1024ULL * 1024ULL;
+
+struct ThreadOwnerStack
+{
+  int index[kOwnerStackDepth];
+  int depth{0};
+};
+
+pthread_key_t g_ownerKey;
+pthread_once_t g_ownerKeyOnce = PTHREAD_ONCE_INIT;
+std::atomic<bool> g_ownerKeyValid{false};
+std::atomic<bool> g_ownerHooksInstalled{false};
+
+void DestroyThreadOwnerStack(void* value)
+{
+  std::free(value);
+}
+
+void CreateOwnerKey()
+{
+  g_ownerKeyValid.store(pthread_key_create(&g_ownerKey, DestroyThreadOwnerStack) == 0,
+                        std::memory_order_relaxed);
+}
+
+ThreadOwnerStack* PeekThreadOwnerStack()
+{
+  pthread_once(&g_ownerKeyOnce, CreateOwnerKey);
+  if (!g_ownerKeyValid.load(std::memory_order_relaxed))
+    return nullptr;
+  return static_cast<ThreadOwnerStack*>(pthread_getspecific(g_ownerKey));
+}
+
+ThreadOwnerStack* GetThreadOwnerStack()
+{
+  auto* stack = PeekThreadOwnerStack();
+  if (stack != nullptr)
+    return stack;
+
+  stack = static_cast<ThreadOwnerStack*>(std::calloc(1, sizeof(ThreadOwnerStack)));
+  if (stack == nullptr)
+    return nullptr;
+  if (pthread_setspecific(g_ownerKey, stack) != 0)
+  {
+    std::free(stack);
+    return nullptr;
+  }
+  return stack;
+}
+
+int EnsureOwner(const char* addonId)
+{
+  const char* id = (addonId != nullptr && addonId[0] != '\0') ? addonId : "?";
+  bool created = false;
+  const int index = g_ownerRegistry.FindOrCreate(id, &created);
+  if (index < 0 || !created)
+    return index;
+
+  uint64_t softBytes = 0;
+  uint64_t hardBytes = 0;
+  ps4owner::LoadOwnerLimits("/data/kodi-ps4/owner-limits.conf", id, &softBytes, &hardBytes);
+  g_ownerRegistry.SetLimits(index, softBytes, hardBytes);
+  CLog::Log(LOGINFO, "PS4OWNER limits id={} soft_mb={} hard_mb={}", id,
+            static_cast<unsigned long long>(softBytes / kMegabyte),
+            static_cast<unsigned long long>(hardBytes / kMegabyte));
+  return index;
+}
+
+int OwnerHookIndex()
+{
+  auto* stack = PeekThreadOwnerStack();
+  if (stack == nullptr || stack->depth <= 0)
+    return -1;
+  return stack->index[stack->depth - 1];
+}
+
+int OwnerHookAdmit(int owner, uint64_t bytes, int* softHit)
+{
+  return g_ownerRegistry.Admit(owner, bytes, softHit) ? 1 : 0;
+}
+
+void OwnerHookAccount(int owner, int64_t bytes)
+{
+  g_ownerRegistry.Account(owner, bytes);
+}
+
+void InstallOwnerHooks()
+{
+  bool expected = false;
+  if (g_ownerHooksInstalled.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
+    PS4OwnerHooksInstall(OwnerHookIndex, OwnerHookAdmit, OwnerHookAccount);
+}
+
+bool RuntimeEnabled()
+{
+  const char* env = std::getenv("PS4_RUNTIME");
+  return env == nullptr || env[0] == '\0' || std::strcmp(env, "0") != 0;
+}
+
+} // namespace
+
+void PS4RuntimeBootTrace(const char* step, bool reset)
+{
+  const int flags = O_WRONLY | O_CREAT | (reset ? O_TRUNC : O_APPEND);
+  const int fd = open("/data/kodi-ps4/boot-trace.log", flags, 0644);
+  if (fd < 0)
+    return;
+
+  char line[160];
+  const int length =
+      std::snprintf(line, sizeof(line), "t=%llu step=%s\n",
+                    static_cast<unsigned long long>(PS4PerfNowUs()), step != nullptr ? step : "?");
+  if (length > 0)
+  {
+    const size_t total =
+        static_cast<size_t>(length) < sizeof(line) ? static_cast<size_t>(length) : sizeof(line) - 1;
+    (void)write(fd, line, total);
+  }
+  close(fd);
+}
+
+void PS4RuntimeStart()
+{
+  PS4RuntimeBootTrace("runtime-enter");
+
+  if (!RuntimeEnabled())
+  {
+    PS4RuntimeBootTrace("runtime-disabled");
+    return;
+  }
+
+  bool expected = false;
+  if (!g_started.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
+  {
+    PS4RuntimeBootTrace("runtime-already");
+    return;
+  }
+
+  g_shuttingDown.store(false, std::memory_order_relaxed);
+  InstallOwnerHooks();
+  PS4PerfInit();
+  PS4RuntimeBootTrace("perf-ok");
+  PS4SafetyInit();
+  PS4RuntimeBootTrace("safety-ok");
+  PS4RamHeapInit();
+  PS4RuntimeBootTrace("heap-ok");
+#if defined(__ORBIS__)
+  PS4CryptoSetDirectAllocator();
+  PS4RuntimeBootTrace("crypto-ok");
+#endif
+  PS4BulkMemoryInit();
+  PS4RuntimeBootTrace("bulk-ok");
+  PS4RamProbeStart();
+  PS4RuntimeBootTrace("probe-ok");
+
+  CLog::Log(LOGINFO, "PS4RUNTIME start tsc_mhz={} flex_kb={} direct_kb={}", PS4PerfTscMHz(),
+            KODI::MEMORY::GetAvailableFlexibleMemorySize() / 1024,
+            KODI::MEMORY::GetAvailableDirectMemorySize() / 1024);
+  PS4RuntimeBootTrace("runtime-ok");
+}
+
+void PS4RuntimeShutdown()
+{
+  /* Set this before the started check: callbacks must stop logging even if
+   * the runtime was disabled, because CLog/ServiceBroker are about to die. */
+  g_shuttingDown.store(true, std::memory_order_release);
+  if (!g_started.exchange(false, std::memory_order_acq_rel))
+    return;
+
+  PS4RuntimeOwnerDump("shutdown");
+  PS4BulkMemoryShutdown();
+  PS4SafetyShutdown();
+  PS4PerfShutdown();
+  CLog::Log(LOGINFO, "PS4RUNTIME stop");
+}
+
+bool PS4RuntimeShuttingDown()
+{
+  return g_shuttingDown.load(std::memory_order_acquire);
+}
+
+bool PS4RuntimeStarted()
+{
+  return g_started.load(std::memory_order_relaxed);
+}
+
+void PS4RuntimeLogProfile()
+{
+  if (!PS4RuntimeStarted())
+    return;
+
+  const auto& profile = KODI::PLATFORM::PS4::GetHardwareProfile();
+  if (!profile.valid)
+  {
+    CLog::Log(LOGWARNING, "PS4RUNTIME profile invalid");
+    return;
+  }
+
+  CLog::Log(LOGINFO,
+            "PS4RUNTIME profile model={} neo={} cpu={} cores={} cpu_mhz={} flex_mb={} "
+            "direct_mb={}/{} video={}x{}@{:.2f} hdr10={}",
+            profile.model, profile.neo, profile.cpuModel, profile.cpuCores, profile.cpuFreqMHz,
+            profile.memoryFlexibleFreeMB, profile.memoryDirectFreeMB, profile.memoryDirectTotalMB,
+            profile.videoWidth, profile.videoHeight, profile.refreshRate, profile.hdr10);
+}
+
+void PS4RuntimeMemoryEvent(const char* event, const char* detail)
+{
+  if (!PS4RuntimeStarted() || event == nullptr || event[0] == '\0')
+    return;
+
+  const uint64_t flex = KODI::MEMORY::GetAvailableFlexibleMemorySize();
+  const uint64_t direct = KODI::MEMORY::GetAvailableDirectMemorySize();
+
+  if (detail != nullptr && detail[0] != '\0')
+  {
+    CLog::Log(LOGINFO, "PS4RUNTIME memory event={} detail={} flex_mb={} direct_mb={}", event,
+              detail, flex / (1024ULL * 1024ULL), direct / (1024ULL * 1024ULL));
+  }
+  else
+  {
+    CLog::Log(LOGINFO, "PS4RUNTIME memory event={} flex_mb={} direct_mb={}", event,
+              flex / (1024ULL * 1024ULL), direct / (1024ULL * 1024ULL));
+  }
+
+  /* Keep the per-domain snapshot next to the event in ram.log; this is the
+   * data the F1 supervisor will use for budgets and reclaim decisions. */
+  ps4_ram_log_stats(event);
+}
+
+void PS4RuntimeOwnerPush(const char* addonId)
+{
+  if (!PS4RuntimeStarted())
+    return;
+
+  InstallOwnerHooks();
+  const int index = EnsureOwner(addonId);
+
+  auto* stack = GetThreadOwnerStack();
+  if (stack == nullptr)
+    return;
+
+  if (stack->depth < kOwnerStackDepth)
+    stack->index[stack->depth++] = index;
+  else
+    stack->index[kOwnerStackDepth - 1] = index;
+}
+
+void PS4RuntimeOwnerPop()
+{
+  auto* stack = PeekThreadOwnerStack();
+  if (stack != nullptr && stack->depth > 0)
+    --stack->depth;
+}
+
+int PS4RuntimeOwnerCurrent()
+{
+  return OwnerHookIndex();
+}
+
+void PS4RuntimeAddonEvent(const char* addonId, const char* event)
+{
+  if (!PS4RuntimeStarted() || event == nullptr || event[0] == '\0')
+    return;
+
+  const uint64_t flex = KODI::MEMORY::GetAvailableFlexibleMemorySize();
+  const uint64_t direct = KODI::MEMORY::GetAvailableDirectMemorySize();
+
+  const char* id = (addonId != nullptr && addonId[0] != '\0') ? addonId : "?";
+  const int index = EnsureOwner(id);
+
+  ps4owner::Transition transition;
+  if (index >= 0)
+  {
+    if (std::strcmp(event, "create-begin") == 0)
+      transition = g_ownerRegistry.CreateBegin(index);
+    else if (std::strcmp(event, "instance-begin") == 0)
+      transition = g_ownerRegistry.InstanceBegin(index);
+    else if (std::strcmp(event, "instance-end") == 0)
+      transition = g_ownerRegistry.InstanceEnd(index);
+    else if (std::strcmp(event, "destroy") == 0)
+      transition = g_ownerRegistry.Destroy(index);
+    else
+      (void)g_ownerRegistry.Snapshot(index, &transition.snapshot);
+  }
+
+  unsigned activeCount = 0;
+  const size_t ownerCount = g_ownerRegistry.Count();
+  for (size_t i = 0; i < ownerCount; ++i)
+  {
+    ps4owner::OwnerState state;
+    if (g_ownerRegistry.SnapshotAt(i, &state) && state.active)
+      ++activeCount;
+  }
+
+  const ps4owner::OwnerState& snapshot = transition.snapshot;
+  CLog::Log(LOGINFO,
+            "PS4OWNER id={} event={} active={} instances={} creates={} destroys={} bytes={} "
+            "peak_bytes={} soft_mb={} hard_mb={} denied={}",
+            id, event, snapshot.active ? 1 : 0, snapshot.instances, snapshot.creates,
+            snapshot.destroys, static_cast<unsigned long long>(snapshot.bytes),
+            static_cast<unsigned long long>(snapshot.peakBytes),
+            static_cast<unsigned long long>(snapshot.softBytes / kMegabyte),
+            static_cast<unsigned long long>(snapshot.hardBytes / kMegabyte),
+            static_cast<unsigned long long>(snapshot.denied));
+  CLog::Log(LOGINFO, "PS4RUNTIME addon={} event={} flex_mb={} direct_mb={}", id, event,
+            flex / kMegabyte, direct / kMegabyte);
+
+  if (transition.duplicateCreate)
+    CLog::Log(LOGERROR, "PS4OWNER duplicate create id={} active={}", id, activeCount);
+  if (transition.orphanDestroy)
+    CLog::Log(LOGERROR, "PS4OWNER orphan destroy id={} creates={} destroys={}", id,
+              snapshot.creates, snapshot.destroys);
+  if (transition.orphanInstance)
+    CLog::Log(LOGERROR, "PS4OWNER orphan instance-end id={} instances={}", id, snapshot.instances);
+  if (snapshot.denied != 0)
+    CLog::Log(LOGWARNING, "PS4OWNER quota denied id={} denied={} last_size={}", id,
+              static_cast<unsigned long long>(snapshot.denied),
+              static_cast<unsigned long long>(snapshot.lastDeniedSize));
+
+  ps4_ram_log_stats(event);
+}
+
+void PS4RuntimeOwnerDump(const char* reason)
+{
+  ps4owner::OwnerState owners[ps4owner::kMaxOwners];
+  size_t count = 0;
+  unsigned active = 0;
+  const size_t ownerCount = g_ownerRegistry.Count();
+  for (size_t i = 0; i < ownerCount && count < ps4owner::kMaxOwners; ++i)
+  {
+    if (!g_ownerRegistry.SnapshotAt(i, &owners[count]))
+      continue;
+    if (owners[count].active)
+      ++active;
+    ++count;
+  }
+
+  CLog::Log(LOGINFO, "PS4OWNER dump reason={} owners={} active={}",
+            reason != nullptr ? reason : "?", count, active);
+  for (size_t i = 0; i < count; ++i)
+  {
+    const ps4owner::OwnerState& owner = owners[i];
+    CLog::Log(LOGINFO,
+              "PS4OWNER owner id={} active={} instances={} peak={} creates={} destroys={} "
+              "bytes={} peak_bytes={} soft_mb={} hard_mb={} denied={}",
+              owner.id, owner.active ? 1 : 0, owner.instances, owner.peakInstances, owner.creates,
+              owner.destroys, static_cast<unsigned long long>(owner.bytes),
+              static_cast<unsigned long long>(owner.peakBytes),
+              static_cast<unsigned long long>(owner.softBytes / kMegabyte),
+              static_cast<unsigned long long>(owner.hardBytes / kMegabyte),
+              static_cast<unsigned long long>(owner.denied));
+  }
+}
+
+bool PS4RuntimeReclaim(const char* reason)
+{
+  if (!PS4RuntimeStarted())
+    return false;
+
+  /* Opt-out marker for the diagnostic series; release builds should use the
+   * final policy instead of this guard. */
+  if (access("/data/kodi-ps4/runtime-reclaim-off", F_OK) == 0)
+  {
+    CLog::Log(LOGINFO, "PS4RUNTIME reclaim skipped reason={} marker=runtime-reclaim-off",
+              reason != nullptr ? reason : "?");
+    return false;
+  }
+
+  const char* why = (reason != nullptr && reason[0] != '\0') ? reason : "pressure";
+  PS4RuntimeMemoryEvent("reclaim-begin", why);
+
+  bool guiThread = false;
+  if (auto messenger = CServiceBroker::GetAppMessenger())
+    guiThread = messenger->IsGUIThread();
+
+  if (guiThread)
+  {
+    /* Drop inactive windows, unused textures and the PVR logo cache.  The
+     * active window and referenced/visible textures are preserved. */
+    if (CServiceBroker::GetGUI() != nullptr)
+      PS4MemoryReleaseInactiveWindows(true);
+    else
+      CLog::Log(LOGINFO, "PS4RUNTIME reclaim reason={} skip-window-cleanup=no-gui", why);
+  }
+  else
+  {
+    CLog::Log(LOGINFO, "PS4RUNTIME reclaim reason={} skip-window-cleanup=non-gui", why);
+  }
+
+  /* Return empty direct segments to the kernel; the cache is only two
+   * segments and this is cheap under pressure. */
+  ps4_ram_trim();
+
+  PS4RuntimeMemoryEvent("reclaim-end", why);
+  return true;
+}

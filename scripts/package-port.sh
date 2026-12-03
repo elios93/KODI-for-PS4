@@ -25,6 +25,8 @@ TOOLCHAIN="${PS4SDK:-${OO_PS4_TOOLCHAIN:-$HOME/ps4sdk/OpenOrbis/PS4Toolchain}}"
 export OO_PS4_TOOLCHAIN="$TOOLCHAIN"
 export PS4SDK="$TOOLCHAIN"
 export KODI_BUILD="$BUILD_DIR"
+export DEPS_PS4="${DEPS_PS4:-${KODI_DEPS:-/tmp/kodi-deps-ps4}}"
+export KODI_DEPS="$DEPS_PS4"
 
 CONTENT_ID="${CONTENT_ID:-IV0000-FGNM00012_00-KODIGNM000000000}"
 TITLE_ID="${TITLE_ID:-FGNM00012}"
@@ -57,14 +59,33 @@ apply_args=()
 "$REPO_ROOT/scripts/kodi-port.sh" apply "${apply_args[@]}"
 "$REPO_ROOT/scripts/kodi-port.sh" verify
 
+# The add-on build recipes use the Kodi devkit headers copied into the build
+# tree.  Kodi's configure step does not always refresh them after a port
+# apply, so a header-only ABI/lifecycle fix can silently compile add-ons
+# against the previous copy (found with REA on client.cpp.obj: the AP
+# single-object fix was absent).  Sync the applied source before any addon.
+DEVKIT_SRC="$REPO_ROOT/src/kodi/xbmc/addons/kodi-dev-kit/include/kodi"
+DEVKIT_DST="$BUILD_DIR/build/include/kodi"
+if [[ -d "$DEVKIT_SRC" && -d "$DEVKIT_DST" ]]; then
+  cp -a "$DEVKIT_SRC/." "$DEVKIT_DST/"
+  log "devkit headers synced from src/kodi"
+else
+  log "devkit header sync skipped (source or build include missing)"
+fi
+
 log "2/4 building libglshim.a"
 make -C "$REPO_ROOT/tools/gnm-engine/glshim" -j"$JOBS" \
   OPENGNM_PATH="${OPENGNM_PATH:-${HOME}/kodi-build-deps/opengnm}" \
   FREEGNM_PATH="${FREEGNM_PATH:-${HOME}/kodi-build-deps/freegnm}"
 
-# The static pvr.iptvsimple library must exist before Kodi is linked: the PS4
-# SDK dlopen() is stubbed, so the addon is built into the executable.
-if [[ -x "$REPO_ROOT/scripts/build-pvr-iptvsimple.sh" ]]; then
+# The static pvr.iptvsimple library is legacy: the PS4 SDK dlopen() is a
+# stub and the add-on was linked into the executable.  Runtime packages do
+# not patch or link add-ons; Kodi resolves them.  The runtime-only path is
+# the default: if the legacy build script is absent, force SKIP_PVR_BUILD=1.
+if [[ ! -x "$REPO_ROOT/scripts/build-pvr-iptvsimple.sh" ]]; then
+  SKIP_PVR_BUILD=1
+fi
+if [[ -x "$REPO_ROOT/scripts/build-pvr-iptvsimple.sh" && "${SKIP_PVR_BUILD:-0}" != "1" ]]; then
   if ! KODI_BUILD_DIR="$BUILD_DIR" "$REPO_ROOT/scripts/build-pvr-iptvsimple.sh"; then
     if [[ "${ALLOW_MISSING_PVR:-0}" == "1" ]]; then
       printf '\033[1;33m[warn]\033[0m pvr.iptvsimple failed; the PKG will not include IPTV\n' >&2
@@ -72,6 +93,47 @@ if [[ -x "$REPO_ROOT/scripts/build-pvr-iptvsimple.sh" ]]; then
       die "pvr.iptvsimple failed; use ALLOW_MISSING_PVR=1 to package without IPTV"
     fi
   fi
+elif [[ "${SKIP_PVR_BUILD:-0}" == "1" ]]; then
+  log "skipping pvr.iptvsimple build (SKIP_PVR_BUILD=1): runtime-only package"
+fi
+
+# Runtime/slim packages do not ship emulator or add-on payloads.  Kodi's
+# add-on manager resolves add-ons; the runtime only provides the host/loader.
+# FBNeo/FB Alpha are optional test cores and must not be built for a runtime
+# package (their third-party warnings are irrelevant to the port).
+if [[ "${SLIM_PKG:-0}" == "1" && "${BUILD_GAME_ADDONS:-0}" != "1" ]]; then
+  SKIP_GAME_BUILD=1
+fi
+
+# game.libretro and the packaged game add-ons are linked into kodi-ps4
+# for the same reason: the PS4 SDK dlopen() is a stub.  The runtime-only
+# path is the default: if the legacy build script is absent, skip it.
+if [[ ! -x "$REPO_ROOT/scripts/build-game-libretro.sh" ]]; then
+  SKIP_GAME_BUILD=1
+fi
+if [[ -x "$REPO_ROOT/scripts/build-game-libretro.sh" && "${SKIP_GAME_BUILD:-0}" != "1" ]]; then
+  if ! KODI_BUILD_DIR="$BUILD_DIR" "$REPO_ROOT/scripts/build-game-libretro.sh"; then
+    if [[ "${ALLOW_MISSING_GAME:-0}" == "1" ]]; then
+      printf '\033[1;33m[warn]\033[0m game.libretro failed; the PKG will not include the game client\n' >&2
+    else
+      die "game.libretro failed; use ALLOW_MISSING_GAME=1 to package without the game client"
+    fi
+  fi
+elif [[ "${SKIP_GAME_BUILD:-0}" == "1" ]]; then
+  log "skipping game.libretro build (SKIP_GAME_BUILD=1); using staged add-ons"
+fi
+
+# Runtime-only package: do not link the legacy PVR/game built-ins.  A bare
+# `cmake -D...` loses the toolchain/SWIG/python options; rerun the full
+# configure with the same build tree.
+if [[ "${SKIP_PVR_BUILD:-0}" == "1" || "${SKIP_GAME_BUILD:-0}" == "1" ]]; then
+  pvr_opt=ON
+  game_opt=ON
+  [[ "${SKIP_PVR_BUILD:-0}" == "1" ]] && pvr_opt=OFF
+  [[ "${SKIP_GAME_BUILD:-0}" == "1" ]] && game_opt=OFF
+  log "reconfiguring CMake for runtime-only add-on link (PVR=$pvr_opt GAME=$game_opt)"
+  PS4_BUILTIN_PVR="$pvr_opt" PS4_BUILTIN_GAME="$game_opt" \
+    "$REPO_ROOT/scripts/configure-kodi-ps4.sh" "$BUILD_DIR"
 fi
 
 log "3/4 building kodi-ps4"
@@ -97,7 +159,7 @@ EBOOT="$REPO_ROOT/build/kodi-core-eboot.bin" \
 CORE_ELF="$REPO_ROOT/build/kodi-core.elf" \
 WITH_MEDIA=1 \
 VERSION="$VERSION" \
-SFO_VERSION="${SFO_VERSION:-$VERSION}" \
+SFO_VERSION="${SFO_VERSION:-${VERSION%%-*}}" \
 KODI_BUILD="$BUILD_DIR" \
 PYTHON_LIB="${PYTHON_LIB:-${DEPS_PS4:-${HOME}/kodi-deps-ps4}/lib/python3.14}" \
 CONTENT_ID="$CONTENT_ID" \

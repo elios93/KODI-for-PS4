@@ -1,8 +1,10 @@
 # Kodi PS4 documentation
 
-- [`STATUS.md`](STATUS.md) — public status.
-- [`RELEASE-0.1.3.md`](RELEASE-0.1.3.md) — release notes and validation.
-- [`PUBLISHING-0.1.3.md`](PUBLISHING-0.1.3.md) — public-tree/privacy checklist.
+- [`STATUS.md`](STATUS.md) — public status and packages.
+- [`PHILOSOPHY-FODA.md`](PHILOSOPHY-FODA.md) — runtime philosophy and rules.
+- [`ADDONS-SUPPORT.md`](ADDONS-SUPPORT.md) — add-on support objective.
+- [`PACKAGING-POLICY.md`](PACKAGING-POLICY.md) — package contents and policy.
+- [`RELEASE.md`](RELEASE.md) — versioning and publication process.
 - [`PS4-WCHAR-ABI.md`](PS4-WCHAR-ABI.md) — `wchar_t` ABI and shim table.
 
 Kodi itself is not part of this snapshot. Clone the official upstream

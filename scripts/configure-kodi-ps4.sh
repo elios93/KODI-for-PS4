@@ -51,6 +51,17 @@ if [[ "${PS4_STACK_CANARY:-0}" == "1" ]]; then
   STACK_CANARY_ARGS=(-DPS4_STACK_CANARY=ON)
 fi
 
+# Host SWIG is required by the Python bindings; the cross toolchain cannot
+# build the internal target.  Keep the path explicit so a non-login build
+# shell does not lose it.
+SWIG_EXECUTABLE="${SWIG_EXECUTABLE:-/tmp/kodi-ps4/swig-install/bin/swig}"
+SWIG_ARGS=()
+if [[ -x "$SWIG_EXECUTABLE" ]]; then
+  SWIG_ARGS=(-DSWIG_EXECUTABLE="$SWIG_EXECUTABLE")
+else
+  log "warning: host SWIG not found at $SWIG_EXECUTABLE (run scripts/setup-swig.sh)"
+fi
+
 cmake -S "$KODI_SRC_DIR" -B "$BUILD_DIR" \
   -DCMAKE_TOOLCHAIN_FILE="$REPO_ROOT/cmake/ps4sdk-direct.cmake" \
   -DCORE_SYSTEM_NAME=freebsd \
@@ -66,10 +77,12 @@ cmake -S "$KODI_SRC_DIR" -B "$BUILD_DIR" \
   -DCURL_INCLUDE_DIR="$DEPS_PS4/include" \
   -DCURL_LIBRARY="$DEPS_PS4/lib/libcurl.a" \
   -DCMAKE_DISABLE_FIND_PACKAGE_Dav1d=TRUE \
-  -DPS4_BUILTIN_PVR=ON \
+  -DPS4_BUILTIN_PVR="${PS4_BUILTIN_PVR:-OFF}" \
+  -DPS4_BUILTIN_GAME="${PS4_BUILTIN_GAME:-OFF}" \
   -DENABLE_INTERNAL_SWIG=OFF \
   "${PYTHON_ARGS[@]}" \
   "${STACK_CANARY_ARGS[@]}" \
+  "${SWIG_ARGS[@]}" \
   -DENABLE_OPTICAL=OFF \
   -DENABLE_BLURAY=OFF \
   -DENABLE_INTERNAL_BLURAY=OFF \

@@ -8,15 +8,24 @@
 
 #include "PS4MemCanary.h"
 
+#include "PS4DiagLog.h"
+#include "PS4Runtime.h"
+
 #if defined(__ORBIS__)
 
 #include "PS4AllocTrace.h"
+#include "PS4BulkMemory.h"
+#include "PS4RamHeap.h"
 #include "ServiceBroker.h"
 #include "GUILargeTextureManager.h"
 #include "guilib/GUIComponent.h"
+#include "guilib/GUIWindow.h"
 #include "guilib/GUIWindowManager.h"
 #include "guilib/TextureManager.h"
+#include "guilib/WindowIDs.h"
 #include "messaging/ApplicationMessenger.h"
+#include "pvr/PVRManager.h"
+#include "pvr/channels/PVRChannelGroupsContainer.h"
 #include "utils/MemUtils.h"
 #include "utils/log.h"
 
@@ -74,9 +83,52 @@ void StartFreshLog()
 
 void* MemCanaryThread(void*)
 {
+  int ticks = 0;
   for (;;)
   {
+    ps4diag::PollCommands();
     PS4MemCanaryLog("tick");
+
+    /* Persist the in-memory ring every 10 s: a crash loses the ring, and the
+     * crash handler cannot be relied on to dump it. */
+    static int ringTicks = 0;
+    if (++ringTicks >= 10)
+    {
+      ringTicks = 0;
+      if (ps4diag::Level() >= 2)
+        ps4diag::DumpRing("/data/kodi-ps4/diag-ring-last.txt");
+    }
+    /* Diagnostic: /data/kodi-ps4/ram-stats logs per-domain heap usage every
+     * five seconds so the console can show where add-on/PVR memory lands. */
+    if (++ticks >= 5)
+    {
+      ticks = 0;
+      if (access("/data/kodi-ps4/ram-stats", F_OK) == 0)
+      {
+        ps4_ram_log_stats("stats");
+        /* Every 30 s, attribute the last window to tags: a texture burst, a
+         * PVR load or a download shows up here even when the GUI dominates
+         * the cumulative numbers. */
+        static int tagTicks = 0;
+        if (++tagTicks >= 6)
+        {
+          tagTicks = 0;
+          ps4_ram_log_tags("stats");
+        }
+      }
+
+      /* F1.1: emit one event when flexible memory crosses the low-water
+       * mark, not every tick.  The supervisor will use this edge to decide
+       * when to reclaim; today it only records the pressure transition. */
+      static bool lowPressure = false;
+      const bool nowLow = KODI::MEMORY::GetAvailableFlexibleMemorySize() <
+                          64ULL * 1024ULL * 1024ULL;
+      if (nowLow != lowPressure)
+      {
+        lowPressure = nowLow;
+        PS4RuntimeMemoryEvent(nowLow ? "pressure-low" : "pressure-ok");
+      }
+    }
     struct timespec ts = {1, 0};
     nanosleep(&ts, nullptr);
   }
@@ -187,12 +239,13 @@ void PS4MemCanaryLog(const char* tag)
   const long long as = -3;
 #endif
 
-  char line[416];
+  char line[448];
   const int length = snprintf(
       line, sizeof(line),
-      "PS4MEM t=%lld tag=%s flex=%lluKB direct=%lluKB rss=%lluKB rssmax=%lluKB "
+      "PS4MEM ts=%llu t=%lld tag=%s flex=%lluKB direct=%lluKB rss=%lluKB rssmax=%lluKB "
       "brk=%s data=%lld as=%lld\n",
-      static_cast<long long>(nowMs), tag ? tag : "?",
+      static_cast<unsigned long long>(ps4diag::WallMs()), static_cast<long long>(nowMs),
+      tag ? tag : "?",
       static_cast<unsigned long long>(flex / 1024),
       static_cast<unsigned long long>(direct / 1024),
       static_cast<unsigned long long>(rss / 1024),
@@ -203,6 +256,14 @@ void PS4MemCanaryLog(const char* tag)
                              ? static_cast<size_t>(length)
                              : sizeof(line) - 1;
     (void)write(g_memFd, line, total);
+
+    /* Ticks go to the crash ring only; phase markers also reach diag.log. */
+    if (total > 0 && line[total - 1] == '\n')
+      line[total - 1] = '\0';
+    if (tag && strcmp(tag, "tick") == 0)
+      ps4diag::LineRing("mem", "%s", line);
+    else
+      ps4diag::Line("mem", "%s", line);
   }
 
   /* A memory map snapshot on every phase marker is cheap enough (the table
@@ -250,39 +311,104 @@ void PS4MemoryReleaseForPlayback()
   PS4MemCanaryLog("playback-release-after");
 }
 
+void PS4MemoryReleaseInactiveWindows(bool cleanupPvrImages)
+{
+  if (CGUIComponent* gui = CServiceBroker::GetGUI())
+  {
+    CGUIWindowManager& wm = gui->GetWindowManager();
+    const int active = wm.GetActiveWindow();
+    /* Heavy windows keep their skin XML, controls and images alive after
+     * the user leaves them.  Free the inactive ones; the active window is
+     * the Add-on browser or a dialog and must stay intact. */
+    for (const int id : {WINDOW_HOME, WINDOW_TV_CHANNELS, WINDOW_TV_GUIDE,
+                         WINDOW_WEATHER, WINDOW_FULLSCREEN_VIDEO, WINDOW_VIDEO_NAV,
+                         WINDOW_MUSIC_NAV, WINDOW_PROGRAMS, WINDOW_PICTURES})
+    {
+      if (id == active)
+        continue;
+      if (CGUIWindow* window = wm.GetWindow(id))
+        window->FreeResources(true);
+    }
+
+    gui->GetLargeTextureManager().CleanupUnusedImages(true);
+    gui->GetTextureManager().FreeUnusedTextures(0);
+  }
+
+  /* Channel logos are cached as textures by the PVR windows.  Drop the
+   * stale image references only on the install path; the periodic guard
+   * must not touch the texture DB every two seconds. */
+  if (cleanupPvrImages)
+  {
+    PVR::CPVRManager& pvr = CServiceBroker::GetPVRManager();
+    if (pvr.IsStarted())
+    {
+      if (auto groups = pvr.ChannelGroups())
+        groups->CleanupCachedImages();
+    }
+  }
+}
+
+void PS4MemoryReleaseForAddonInstall()
+{
+  /* The install job runs on a worker thread, but GUI/window resources can
+   * only be unloaded on the GUI thread.  CAddonInstaller::DoInstall calls
+   * this before queuing the job when it is on the GUI thread. */
+  PS4MemoryReleaseForPlayback();
+  PS4MemoryReleaseInactiveWindows(true);
+
+  /* The 64 MB emergency reserve is held out of the flexible pool.  A small
+   * add-on install can need only a few MB, but the fixed 64 MB guard used
+   * to abort before the reserve was ever considered.  Release it for the
+   * install; CAddonInstallJob restores it when the job returns. */
+  if (KODI::MEMORY::GetAvailableFlexibleMemorySize() < 128ULL * 1024ULL * 1024ULL)
+  {
+    (void)PS4HeapReserveRelease();
+    (void)PS4MemoryReserveRelease();
+    PS4MemCanaryLog("addon-install-reserve-released");
+  }
+  PS4MemCanaryLog("addon-install-release-after");
+}
+
 /* Memory-policy entry points used by the PS4 pvr.iptvsimple patches.  The
  * add-on declares them weak so it still builds on other platforms; the
  * release wrapper provides a conservative flexible-heap check instead of
  * the dynamic per-domain budgets used by the diagnostic series. */
 extern "C" size_t PS4MemoryLoadBudget(size_t requested, const char* /*tag*/)
 {
-  constexpr uint64_t kGuard = 64ULL * 1024ULL * 1024ULL;
-  const uint64_t flexible = KODI::MEMORY::GetAvailableFlexibleMemorySize();
-  if (requested > flexible || flexible - requested < kGuard)
-    return 0;
-  return requested;
+  /* Playlist/EPG buffers above the 256 KB flex/direct threshold are served
+   * by the direct arena (operator new or PS4BulkAlloc), so a low flexible
+   * pool must not veto them: with flex around 14 MB the old 16 MB guard
+   * denied even the 65 KB M3U.  Keep a ceiling so a bogus size cannot ask
+   * the allocator for the whole arena; the add-on already catches
+   * std::bad_alloc and reports "out of memory". */
+  constexpr size_t kMaxLoad = 512ULL * 1024ULL * 1024ULL;
+  return requested <= kMaxLoad ? requested : 0;
 }
 
 extern "C" size_t PS4MemoryLoadLimit()
 {
-  constexpr uint64_t kGuard = 64ULL * 1024ULL * 1024ULL;
-  const uint64_t flexible = KODI::MEMORY::GetAvailableFlexibleMemorySize();
-  return flexible > kGuard ? static_cast<size_t>(flexible - kGuard) : 0;
+  /* LZMA dictionary/decoder ceiling for EPG xz data; the decompressed
+   * buffer itself is allocated with PS4BulkAlloc (direct arena). */
+  return 256ULL * 1024ULL * 1024ULL;
 }
 
-extern "C" void* PS4BulkAlloc(size_t bytes, const char* /*tag*/)
+extern "C" void* PS4BulkAlloc(size_t bytes, const char* tag)
 {
-  return std::malloc(bytes);
+  /* Phase A: keep the legacy behaviour (flex) unless the auto routing is
+   * explicitly enabled with PS4_BULK_AUTO=1 or /data/kodi-ps4/bulk-auto.
+   * Phase B switches PVR/EPG and add-ons to AUTO after console validation. */
+  const unsigned flags = ps4_bulk_auto_enabled() ? PS4_BULK_AUTO : PS4_BULK_FLEX;
+  return ps4_bulk_alloc_ex(bytes, tag, flags, PS4_BULK_DOMAIN_P1);
 }
 
-extern "C" void* PS4BulkResize(void* ptr, size_t bytes, const char* /*tag*/)
+extern "C" void* PS4BulkResize(void* ptr, size_t bytes, const char* tag)
 {
-  return std::realloc(ptr, bytes);
+  return ps4_bulk_realloc(ptr, bytes, tag);
 }
 
 extern "C" void PS4BulkFree(void* ptr)
 {
-  std::free(ptr);
+  ps4_bulk_free(ptr);
 }
 
 #else

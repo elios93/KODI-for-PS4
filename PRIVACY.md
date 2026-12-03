@@ -40,9 +40,9 @@ or publish personal data.**
 - Public release notes and status files are written in English and
   contain only project information: no console IP/MAC addresses,
   provider URLs, user paths or session metadata.
-- Before tagging, run `scripts/privacy-check.sh` and the public-docs
-  grep from `docs/PUBLISHING-0.1.3.md`. A single private match blocks the
-  release.
+- Before tagging, run `scripts/public-snapshot.sh` and
+  `scripts/privacy-check.sh`; the snapshot also rejects private IP/MAC
+  addresses and user paths. A single match blocks the release.
 
 ## 4. Third parties
 

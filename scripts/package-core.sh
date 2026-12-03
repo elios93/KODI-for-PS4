@@ -36,7 +36,7 @@ VERSION="${VERSION:-0.0.1}"
 # Release names may carry a pre-release suffix (0.1.3-alpha1), but the
 # console's param.sfo APP_VER/VERSION fields are Utf8 with maxsize 8.  Use
 # SFO_VERSION for the short form; the full VERSION still names the PKG.
-SFO_VERSION="${SFO_VERSION:-$VERSION}"
+SFO_VERSION="${SFO_VERSION:-${VERSION%%-*}}"
 CATEGORY="${CATEGORY:-gd}"
 
 # param.sfo stores APP_VER/VERSION as Utf8 with maxsize 8.  The SDK tool
@@ -55,8 +55,9 @@ ICON_PATH="${ICON_PATH:-$ROOT_DIR/packaging/icon0.png}"
 # boot with an error unrelated to the behaviour being tested.
 elf_size=$(wc -c < "$CORE_ELF")
 eboot_size=$(wc -c < "$EBOOT")
-if (( eboot_size < elf_size / 2 )); then
+if [[ "${ALLOW_SMALL_EBOOT:-0}" != "1" ]] && (( eboot_size < elf_size / 2 )); then
   echo "ERROR: eboot ($eboot_size bytes) looks truncated for an ELF of $elf_size bytes" >&2
+  echo "       Set ALLOW_SMALL_EBOOT=1 only after checking the SELF header." >&2
   exit 1
 fi
 [[ ${#CONTENT_ID} -eq 36 ]] || { echo "ERROR: content id must be 36 characters (got ${#CONTENT_ID}): $CONTENT_ID" >&2; exit 2; }
@@ -87,6 +88,18 @@ if [[ "${WITH_MEDIA:-1}" == "1" ]]; then
   else
     echo "ERROR: $KODI_BUILD/addons not found (build the core first)" >&2
     exit 1
+  fi
+
+  # Slim packages drop the add-on .a placeholders.  The real code is linked
+  # into Kodi; the archives only exist so the build tree can link them, and
+  # the game add-on .a alone is ~159 MB.  No games in a vanilla Kodi package.
+  if [[ "${SLIM_PKG:-0}" == "1" ]]; then
+    find "$STAGE/media/kodi/addons" -type f -name '*.a' -delete 2>/dev/null || true
+    rm -rf "$STAGE/media/kodi/addons/game.libretro" \
+           "$STAGE/media/kodi/addons/game.libretro.fbneo" \
+           "$STAGE/media/kodi/addons/game.libretro.fbalpha2012-neogeo" \
+           "$STAGE/media/kodi/addons/pvr.iptvsimple"
+    echo "Static add-on archives/game/PVR payloads removed (slim package)"
   fi
 
   # Python is linked statically; ship its standard library at the prefix that
@@ -210,10 +223,15 @@ SFO="$STAGE/sce_sys/param.sfo"
 "$TOOLS/PkgTool.Core" sfo_new "$SFO"
 "$TOOLS/PkgTool.Core" sfo_setentry "$SFO" APP_TYPE --type Integer --maxsize 4 --value 1
 "$TOOLS/PkgTool.Core" sfo_setentry "$SFO" APP_VER --type Utf8 --maxsize 8 --value "$SFO_VERSION"
-# ATTRIBUTE bit 29 (0x20000000) is the "supports HDR" flag the PS4 system
-# reads from param.sfo.  Without it the console refuses to expose the
-# BT2020/PQ capability and HDR stays unavailable to the app.
-"$TOOLS/PkgTool.Core" sfo_setentry "$SFO" ATTRIBUTE --type Integer --maxsize 4 --value 536870912
+# ATTRIBUTE bit 29 (0x20000000) is the "supports HDR" flag.  The current
+# runtime does not have a 10-bit BT.2020/PQ swapchain with HDR10 metadata,
+# so advertising HDR here would be false.  Enable it only when that pipeline
+# is actually built and validated (HDR_READY=1).
+HDR_ATTRIBUTE=0
+if [[ "${HDR_READY:-0}" == "1" ]]; then
+  HDR_ATTRIBUTE=536870912
+fi
+"$TOOLS/PkgTool.Core" sfo_setentry "$SFO" ATTRIBUTE --type Integer --maxsize 4 --value "$HDR_ATTRIBUTE"
 "$TOOLS/PkgTool.Core" sfo_setentry "$SFO" CATEGORY --type Utf8 --maxsize 4 --value "$CATEGORY"
 "$TOOLS/PkgTool.Core" sfo_setentry "$SFO" CONTENT_ID --type Utf8 --maxsize 48 --value "$CONTENT_ID"
 "$TOOLS/PkgTool.Core" sfo_setentry "$SFO" DOWNLOAD_DATA_SIZE --type Integer --maxsize 4 --value 0
@@ -244,6 +262,24 @@ echo "Building the fake PKG ..."
 
 PKG_FILE="$OUTPUT_DIR/${CONTENT_ID}.pkg"
 [[ -f "$PKG_FILE" ]] || { echo "ERROR: package not created" >&2; exit 1; }
+
+# Preserve the matching ELF and symbol map for crash symbolization.  A crash
+# address is only resolvable against the exact build that produced it; the
+# old packages kept no ELF and the 0.1.3b crash had to be reconstructed from
+# the PKG.  dist/ remains code-only; build/symbols is host-only and ignored.
+SYMBOLS_DIR="${KODI_SYMBOLS_DIR:-$ROOT_DIR/build/symbols}"
+if [[ -f "$CORE_ELF" ]]; then
+  mkdir -p "$SYMBOLS_DIR"
+  SYMBOL_ELF="$SYMBOLS_DIR/kodi-core-${VERSION}.elf"
+  if cp -f "$CORE_ELF" "$SYMBOL_ELF"; then
+    if command -v nm >/dev/null 2>&1; then
+      nm -n -C "$SYMBOL_ELF" > "$SYMBOLS_DIR/kodi-core-${VERSION}.nm" || true
+    fi
+    echo "Symbols: $SYMBOL_ELF"
+  else
+    echo "WARNING: could not archive the ELF for crash symbolization" >&2
+  fi
+fi
 
 echo "PKG built: $PKG_FILE"
 echo "Upload command (set CONSOLE to your console IP):"

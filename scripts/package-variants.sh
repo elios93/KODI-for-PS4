@@ -85,7 +85,7 @@ if (( ! PROD_ONLY )); then
   build_variant dev "port/diag" "${BASE}${DEV_LETTER}" 0
 fi
 if (( ! DEV_ONLY )); then
-  build_variant prod "port" "${BASE}" 1
+  build_variant prod "port" "${BASE}" 0
 fi
 
 log "hecho"

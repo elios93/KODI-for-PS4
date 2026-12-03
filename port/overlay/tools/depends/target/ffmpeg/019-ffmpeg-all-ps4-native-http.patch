@@ -8,7 +8,7 @@ available when the /data/kodi-ps4/native-http toggle is absent.
 ---
 --- a/libavformat/avio.c
 +++ b/libavformat/avio.c
-@@ -33,6 +33,11 @@
+@@ -33,6 +33,12 @@
  #endif
  #include "url.h"
  
@@ -17,10 +17,11 @@ available when the /data/kodi-ps4/native-http toggle is absent.
 +extern const URLProtocol ff_ps4https_protocol;
 +extern int PS4NativeHttpsEnabled(void);
 +#endif
- 
++
  #define IO_BUFFER_SIZE 32768
  
-@@ -325,6 +330,15 @@
+ /** @name Logging context. */
+@@ -324,6 +330,16 @@
          av_strlcpy(proto_str, filename,
                     FFMIN(proto_len + 1, sizeof(proto_str)));
  
@@ -33,9 +34,11 @@ available when the /data/kodi-ps4/native-http toggle is absent.
 +            return &ff_ps4http_protocol;
 +    }
 +#endif
- 
++
      av_strlcpy(proto_nested, proto_str, sizeof(proto_nested));
      if ((ptr = strchr(proto_nested, '+')))
+         *ptr = '\0';
+
 --- a/libavformat/Makefile
 +++ b/libavformat/Makefile
 @@ -698,7 +698,7 @@

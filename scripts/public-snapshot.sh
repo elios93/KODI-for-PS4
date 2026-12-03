@@ -76,9 +76,11 @@ fi
 # are development material and can contain console addresses or user
 # paths, so only the curated public set is copied.
 mkdir -p "$OUT/docs"
-for f in STATUS.md RELEASE-0.1.3.md PUBLISHING-0.1.3.md \
-         PS4-WCHAR-ABI.md; do
-  [[ -f "$ROOT_DIR/docs/$f" ]] && cp -a "$ROOT_DIR/docs/$f" "$OUT/docs/"
+for f in STATUS.md PHILOSOPHY-FODA.md ADDONS-SUPPORT.md \
+         PACKAGING-POLICY.md RELEASE.md PS4-WCHAR-ABI.md; do
+  src="$ROOT_DIR/docs/public/$f"
+  [[ -f "$src" ]] || src="$ROOT_DIR/docs/$f"
+  [[ -f "$src" ]] && cp -a "$src" "$OUT/docs/$f"
 done
 # The public README is curated; the development README links to internal
 # plans and sessions that are intentionally not published.  In the public
@@ -103,9 +105,11 @@ rm -rf "$OUT/port/diag"
 cat > "$OUT/docs/README.md" <<'EOF'
 # Kodi PS4 documentation
 
-- [`STATUS.md`](STATUS.md) — public status.
-- [`RELEASE-0.1.3.md`](RELEASE-0.1.3.md) — release notes and validation.
-- [`PUBLISHING-0.1.3.md`](PUBLISHING-0.1.3.md) — public-tree/privacy checklist.
+- [`STATUS.md`](STATUS.md) — public status and packages.
+- [`PHILOSOPHY-FODA.md`](PHILOSOPHY-FODA.md) — runtime philosophy and rules.
+- [`ADDONS-SUPPORT.md`](ADDONS-SUPPORT.md) — add-on support objective.
+- [`PACKAGING-POLICY.md`](PACKAGING-POLICY.md) — package contents and policy.
+- [`RELEASE.md`](RELEASE.md) — versioning and publication process.
 - [`PS4-WCHAR-ABI.md`](PS4-WCHAR-ABI.md) — `wchar_t` ABI and shim table.
 
 Kodi itself is not part of this snapshot. Clone the official upstream
@@ -117,6 +121,31 @@ cd src/kodi && git checkout d686683a55d50e576dd282f53fb2bf9914931b38
 ```
 EOF
 
+# Public docs must be self-contained: internal plans, sessions and
+# developer-only references are not copied.  Keep the prose, drop links
+# whose target is absent from the public tree.
+python3 - "$OUT" <<'PY'
+import os, re, sys
+root = sys.argv[1]
+for dp, _, files in os.walk(os.path.join(root, "docs")):
+    for name in files:
+        if not name.endswith(".md"):
+            continue
+        path = os.path.join(dp, name)
+        text = open(path, encoding="utf-8", errors="ignore").read()
+        def repl(match):
+            label, target = match.group(1), match.group(2)
+            if target.startswith(("http://", "https://", "mailto:", "#")):
+                return match.group(0)
+            clean = target.split("#", 1)[0]
+            if not clean or os.path.exists(os.path.normpath(os.path.join(dp, clean))):
+                return match.group(0)
+            return label
+        updated = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", repl, text)
+        if updated != text:
+            open(path, "w", encoding="utf-8").write(updated)
+PY
+
 # Package privacy: no userdata, playlists, logs, keys or private IPs in
 # the code that would be packaged.
 if [[ -x "$OUT/scripts/privacy-check.sh" ]]; then
@@ -125,15 +154,13 @@ if [[ -x "$OUT/scripts/privacy-check.sh" ]]; then
 fi
 
 # Public docs must not contain a real console IP/MAC or a user path.
-# PUBLISHING-0.1.3.md intentionally contains the grep pattern itself.
 if grep -rInE \
     '192\.168\.[0-9]+\.[0-9]+|10\.[0-9]+\.[0-9]+\.[0-9]+|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]+\.[0-9]+|([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}|/home/[A-Za-z0-9._-]+|/Users/[A-Za-z0-9._-]+' \
-    "$OUT" --include='*.md' --include='*.txt' 2>/dev/null \
-    | grep -v 'PUBLISHING-0.1.3.md' >/dev/null; then
+    "$OUT" --include='*.md' --include='*.txt' 2>/dev/null >/dev/null; then
   die "private IP/MAC/path found in public documentation"
 fi
 
 log "snapshot: $OUT"
 log "Kodi source excluded (src/ and .gitmodules are not part of the release)"
 log "diagnostic series excluded (port/diag is development-only)"
-log "public docs: STATUS, RELEASE-0.1.3, PUBLISHING-0.1.3, PS4-WCHAR-ABI"
+log "public docs: STATUS, PHILOSOPHY-FODA, ADDONS-SUPPORT, PACKAGING-POLICY, RELEASE, PS4-WCHAR-ABI"

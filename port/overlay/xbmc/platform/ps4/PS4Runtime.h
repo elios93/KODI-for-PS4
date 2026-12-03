@@ -1,0 +1,68 @@
+/*
+ *  Copyright (C) 2026 Team Kodi
+ *  This file is part of Kodi - https://kodi.tv
+ *
+ *  SPDX-License-Identifier: GPL-2.0-or-later
+ *  See LICENSES/README.md for more information.
+ */
+
+#pragma once
+
+/* Phase A runtime skeleton: telemetry, safety and the hybrid memory
+ * allocator.  Platform init calls PS4RuntimeStart() once; the runtime does
+ * not change Kodi behaviour. PS4_RUNTIME=0 disables telemetry/safety;
+ * the hybrid allocator remains available for PS4BulkAlloc. */
+
+void PS4RuntimeStart();
+void PS4RuntimeShutdown();
+bool PS4RuntimeStarted();
+
+/* True once platform shutdown starts.  Port-specific callbacks (curl debug,
+ * TLS trace, net canary) must stop logging before CLog/ServiceBroker are
+ * destroyed; otherwise a late callback dereferences a dead logger. */
+bool PS4RuntimeShuttingDown();
+
+/* Early boot trace: one line per init step, written with write(2) so it
+ * survives a crash before Kodi's logger exists.  reset truncates the file. */
+void PS4RuntimeBootTrace(const char* step, bool reset = false);
+
+/* Log model, CPU, memory and video profile after ProbeHardwareProfileEarly(). */
+void PS4RuntimeLogProfile();
+
+/* F1.1: platform telemetry hooks.  They do not change behaviour; they log a
+ * memory snapshot and make the event visible in ram.log/diag.log so every
+ * add-on/playback/install can be correlated with flex/direct usage. */
+void PS4RuntimeMemoryEvent(const char* event, const char* detail = nullptr);
+void PS4RuntimeAddonEvent(const char* addonId, const char* event);
+void PS4RuntimeOwnerDump(const char* reason);
+bool PS4RuntimeReclaim(const char* reason);
+
+/* F2.3: owner context.  Add-on create/instance/destroy and Python execution
+ * push their ID on a per-thread stack; PS4RamHeap stores the owner index in
+ * each arena block and accounts bytes to that owner even when the block is
+ * freed from another thread.  Push/pop nest (Create -> CreateInstance). */
+void PS4RuntimeOwnerPush(const char* addonId);
+void PS4RuntimeOwnerPop();
+int PS4RuntimeOwnerCurrent();
+
+class PS4OwnerScope
+{
+public:
+  explicit PS4OwnerScope(const char* addonId) : m_active(addonId != nullptr && addonId[0] != '\0')
+  {
+    if (m_active)
+      PS4RuntimeOwnerPush(addonId);
+  }
+
+  ~PS4OwnerScope()
+  {
+    if (m_active)
+      PS4RuntimeOwnerPop();
+  }
+
+  PS4OwnerScope(const PS4OwnerScope&) = delete;
+  PS4OwnerScope& operator=(const PS4OwnerScope&) = delete;
+
+private:
+  bool m_active;
+};

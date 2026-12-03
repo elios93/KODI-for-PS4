@@ -14,7 +14,9 @@ their own module.
 | `libc.a` / `libc.prx` in the PKG | 4 | `scripts/patch-libc-wchar.sh` | patched for Kodi C++ |
 | CPython 3.14.6 | 2 | `scripts/build-python-ps4.sh` (`-fshort-wchar`) | private `_Py_ps4_*` shims |
 | Python add-ons (`weather.multi`, `script.*`, `plugin.video.*`, `service.*`) | 2 | embedded CPython | covered by the CPython shims |
-| Binary Orbis add-ons (`pvr.iptvsimple`, future `inputstream.*`, decoders) | 2 | SDK/OpenOrbis | UTF-8 add-on API; audit `wcs*`/`mb*` |
+| Binary Orbis add-ons (`pvr.iptvsimple`, future `inputstream.*`, decoders) | 2 | SDK/OpenOrbis | UTF-8 add-on API; `libps4wchar2.a` if wide calls are present |
+| Add-on de juego sin funciones anchas | 2 (C ABI) | Orbis SDK | 0 wide references; no shim |
+| Add-on de juego con `wcs*` | 2 (C ABI) | Orbis SDK | `wcslen`/`wcsrtombs`/`wcstombs` → `libps4wchar2.a` |
 | Kodi ↔ add-on C API | — | `char*` UTF-8 | no `wchar_t` crossing |
 
 `pvr.iptvsimple` was audited: its static library contains **no**
@@ -67,6 +69,36 @@ outside the BMP are replaced with U+FFFD because a single 2-byte
 `wchar_t` cannot represent a full surrogate pair; add-on paths are BMP
 in practice. `wcsftime` converts the wide format to UTF-8, calls
 `strftime`, and converts the result back to 2 bytes.
+
+### 2.1 Generic binary-add-on library
+
+The same implementations are available outside CPython:
+
+```bash
+./scripts/build-ps4-wchar2.sh
+# installs $KODI_DEPS/lib/libps4wchar2.a and
+#          $KODI_DEPS/include/ps4-wchar2/ps4_wchar2.h
+```
+
+A C/C++ add-on that uses wide functions must be compiled with
+`-fshort-wchar`, link `libps4wchar2.a`, and include `ps4_wchar2.h`
+with `PS4_WCHAR2_RENAME_STANDARD` (or call the `ps4wchar2_*` names
+directly). The build script checks that `wcslen` maps to
+`ps4wchar2_wcslen` and never to the 4-byte libc symbol.
+
+This is only for add-ons that actually use wide calls. The UTF-8
+`char*` add-on API does not cross the `wchar_t` boundary:
+`pvr.iptvsimple` and the game add-ons without wide calls contain
+**zero** `wchar_t`, `wcs*`, `wmem*` or `mb*` references. Their blocker
+is `dlopen`, not the wide ABI; they must be linked as built-in add-ons.
+
+A game add-on whose audio path references `wcslen`, `wcsrtombs` and
+`wcstombs` is the exception. It is compiled with `-fshort-wchar`,
+includes `ps4_wchar2.h`, and its undefined wide references are renamed
+to `ps4wchar2_*`; Kodi links `libps4wchar2.a`.
+
+The shim belongs to the **build** and the **Kodi runtime**, never to the
+add-on installer.
 
 `PYTHONUTF8=1` remains necessary so `Py_DecodeLocale` takes
 `_Py_DecodeUTF8Ex`, but it is **not** a substitute for the shims.

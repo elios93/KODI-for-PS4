@@ -8,6 +8,7 @@
 
 #include "PS4AllocTrace.h"
 
+#include "PS4RamHeap.h"
 #include "utils/MemUtils.h"
 
 #if defined(__ORBIS__)
@@ -23,6 +24,7 @@
 #include <cstring>
 #include <ctime>
 #include <fcntl.h>
+#include <malloc.h>
 #include <new>
 #include <thread>
 #include <unistd.h>
@@ -486,13 +488,13 @@ bool PS4MemoryReserveRelease()
  * trace does not depend on operator new itself. */
 void* operator new(std::size_t size)
 {
-  void* memory = std::malloc(size == 0 ? 1 : size);
+  void* memory = ps4_heap_alloc(size == 0 ? 1 : size, "new");
   if (memory == nullptr && size <= RESERVE_RELEASE_MAX)
   {
     if (PS4HeapReserveRelease())
-      memory = std::malloc(size == 0 ? 1 : size);
+      memory = ps4_heap_alloc(size == 0 ? 1 : size, "new-reserve");
     if (memory == nullptr && PS4MemoryReserveRelease())
-      memory = std::malloc(size == 0 ? 1 : size);
+      memory = ps4_heap_alloc(size == 0 ? 1 : size, "new-reserve-kernel");
   }
   if (memory == nullptr)
   {
@@ -514,17 +516,16 @@ void* operator new[](std::size_t size)
 
 void* operator new(std::size_t size, std::align_val_t alignment)
 {
-  void* memory = nullptr;
   const std::size_t align = static_cast<std::size_t>(alignment);
-  int result = posix_memalign(&memory, align, size == 0 ? 1 : size);
-  if (result != 0 && size <= RESERVE_RELEASE_MAX)
+  void* memory = ps4_heap_alloc_aligned(size == 0 ? 1 : size, align, "new-align");
+  if (memory == nullptr && size <= RESERVE_RELEASE_MAX)
   {
     if (PS4HeapReserveRelease())
-      result = posix_memalign(&memory, align, size == 0 ? 1 : size);
-    if (result != 0 && PS4MemoryReserveRelease())
-      result = posix_memalign(&memory, align, size == 0 ? 1 : size);
+      memory = ps4_heap_alloc_aligned(size == 0 ? 1 : size, align, "new-align-reserve");
+    if (memory == nullptr && PS4MemoryReserveRelease())
+      memory = ps4_heap_alloc_aligned(size == 0 ? 1 : size, align, "new-align-reserve-kernel");
   }
-  if (result != 0)
+  if (memory == nullptr)
   {
     PS4AllocFailureWrite(size, __builtin_return_address(0));
     throw std::bad_alloc();
@@ -544,7 +545,7 @@ void* operator new[](std::size_t size, std::align_val_t alignment)
 void operator delete(void* memory) noexcept
 {
   Untrack(memory);
-  std::free(memory);
+  ps4_heap_free(memory);
 }
 
 void operator delete(void* memory, std::size_t) noexcept
@@ -570,6 +571,153 @@ void operator delete(void* memory, std::align_val_t) noexcept
 void operator delete[](void* memory, std::align_val_t) noexcept
 {
   ::operator delete(memory);
+}
+
+/* C allocation paths (FFmpeg, curl, game cores, PVR) do not use operator new.
+ * The linker wraps malloc/free/realloc/calloc so large C buffers also land in
+ * the direct arena; small allocations stay in the flexible pool. */
+namespace
+{
+}
+
+extern "C" void* __real_malloc(std::size_t size);
+extern "C" void* __real_calloc(std::size_t count, std::size_t size);
+extern "C" void* __real_realloc(void* pointer, std::size_t size);
+extern "C" void __real_free(void* pointer);
+
+namespace
+{
+constexpr std::size_t kFreeTraceEntries = 256;
+
+struct FreeTraceEntry
+{
+  uintptr_t pointer;
+  uintptr_t caller;
+  uint64_t sequence;
+};
+
+FreeTraceEntry g_freeTrace[kFreeTraceEntries];
+std::atomic<uint64_t> g_freeTraceSequence{0};
+std::atomic<int> g_freeTraceEnabled{-1};
+
+bool FreeTraceEnabled()
+{
+  int cached = g_freeTraceEnabled.load(std::memory_order_relaxed);
+  if (cached >= 0)
+    return cached != 0;
+
+  bool enabled = std::getenv("PS4_FREE_TRACE") != nullptr;
+  if (!enabled && access("/data/kodi-ps4/free-trace", F_OK) == 0)
+    enabled = true;
+
+  g_freeTraceEnabled.store(enabled ? 1 : 0, std::memory_order_relaxed);
+  return enabled;
+}
+} // namespace
+
+void PS4FreeTraceRecord(void* pointer, const void* caller)
+{
+  if (!pointer || !FreeTraceEnabled())
+    return;
+
+  const uint64_t sequence = g_freeTraceSequence.fetch_add(1, std::memory_order_relaxed) + 1;
+  FreeTraceEntry& entry = g_freeTrace[sequence % kFreeTraceEntries];
+  entry.pointer = reinterpret_cast<uintptr_t>(pointer);
+  entry.caller = reinterpret_cast<uintptr_t>(caller);
+  entry.sequence = sequence;
+}
+
+void PS4FreeTraceDump()
+{
+  if (!FreeTraceEnabled())
+    return;
+
+  const int fd = open("/data/kodi-ps4/free-trace.log", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (fd < 0)
+    return;
+
+  const uint64_t sequence = g_freeTraceSequence.load(std::memory_order_relaxed);
+  const uint64_t count =
+      sequence < kFreeTraceEntries ? sequence : static_cast<uint64_t>(kFreeTraceEntries);
+  char line[160];
+  for (uint64_t i = sequence - count; i < sequence; ++i)
+  {
+    const FreeTraceEntry& entry = g_freeTrace[i % kFreeTraceEntries];
+    const int length = snprintf(line, sizeof(line), "seq=%llu ptr=0x%llx caller=0x%llx\n",
+                                static_cast<unsigned long long>(entry.sequence),
+                                static_cast<unsigned long long>(entry.pointer),
+                                static_cast<unsigned long long>(entry.caller));
+    if (length <= 0)
+      continue;
+    const size_t total = static_cast<size_t>(length) < sizeof(line)
+                             ? static_cast<size_t>(length)
+                             : sizeof(line) - 1;
+    (void)write(fd, line, total);
+  }
+  close(fd);
+}
+
+extern "C" void* __wrap_malloc(std::size_t size)
+{
+  const std::size_t request = size ? size : 1;
+  const int domain = ps4_ram_choose_domain(request, ps4_ram_alloc_domain(request));
+  if (domain >= 0)
+  {
+    if (void* pointer = ps4_ram_alloc_ex(request, "malloc", PS4_RAM_DEFAULT, domain))
+      return pointer;
+  }
+  return __real_malloc(size);
+}
+
+extern "C" void __wrap_free(void* pointer)
+{
+  PS4FreeTraceRecord(pointer, __builtin_return_address(0));
+  if (pointer && ps4_ram_owns(pointer))
+  {
+    ps4_ram_free(pointer);
+    return;
+  }
+  __real_free(pointer);
+}
+
+extern "C" void* __wrap_calloc(std::size_t count, std::size_t size)
+{
+  if (size != 0 && count > SIZE_MAX / size)
+    return nullptr;
+
+  const std::size_t total = count * size;
+  const int domain = ps4_ram_choose_domain(total, ps4_ram_alloc_domain(total));
+  if (domain >= 0)
+  {
+    if (void* pointer = ps4_ram_alloc_ex(total ? total : 1, "calloc", PS4_RAM_DEFAULT, domain))
+    {
+      std::memset(pointer, 0, total);
+      return pointer;
+    }
+  }
+  return __real_calloc(count, size);
+}
+
+extern "C" void* __wrap_realloc(void* pointer, std::size_t size)
+{
+  if (pointer == nullptr)
+    return __wrap_malloc(size);
+
+  if (ps4_ram_owns(pointer))
+    return ps4_ram_realloc(pointer, size, "realloc");
+
+  const int domain = ps4_ram_choose_domain(size, ps4_ram_alloc_domain(size));
+  if (domain >= 0)
+  {
+    if (void* replacement = ps4_ram_alloc_ex(size, "realloc", PS4_RAM_DEFAULT, domain))
+    {
+      const std::size_t oldSize = malloc_usable_size(pointer);
+      std::memcpy(replacement, pointer, oldSize < size ? oldSize : size);
+      __real_free(pointer);
+      return replacement;
+    }
+  }
+  return __real_realloc(pointer, size);
 }
 
 void PS4MemMapStart()

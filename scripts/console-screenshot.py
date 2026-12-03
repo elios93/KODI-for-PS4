@@ -26,6 +26,7 @@ DEFAULT_DEST = os.path.join("build", "screenshots")
 
 # Orden de búsqueda: galería del sistema y luego Kodi.
 ROOTS = [
+    "/user/av_contents/photo/NPXS20001/BREW00009",
     "/user/av_contents/photo/NPXS20001/FGNM00012",
     "/user/av_contents/photo/NPXS20001/FGNM00011",
     "/data/kodi-ps4",

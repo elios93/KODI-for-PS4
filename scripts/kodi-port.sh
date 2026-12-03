@@ -114,7 +114,11 @@ apply_series() {
     [[ -n "$patch" ]] || continue
     case "$patch" in
       *work-in-progress.patch)
-        if ! git -C "$dest" apply --index --binary "$PATCH_DIR/$patch"; then
+        # The WIP patch embeds unified diffs for nested patch files (FFmpeg,
+        # add-ons); their context blank lines are a single space by design and
+        # are not whitespace errors in the final sources.
+        if ! git -C "$dest" apply --index --binary --whitespace=nowarn \
+             "$PATCH_DIR/$patch"; then
           return 1
         fi
         ;;
