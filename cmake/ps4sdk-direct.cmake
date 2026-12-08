@@ -67,13 +67,20 @@ execute_process(COMMAND ${CMAKE_CXX_COMPILER} -print-resource-dir
   OUTPUT_VARIABLE CLANG_RESOURCE_DIR OUTPUT_STRIP_TRAILING_WHITESPACE
   ERROR_QUIET)
 
-set(CMAKE_C_FLAGS "--target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -fdata-sections -ffunction-sections -nostdinc -isysroot ${PS4SDK} -isystem ${PS4SDK}/include -isystem ${PS4SDK}/include/c++/v1 -isystem ${CLANG_RESOURCE_DIR}/include -D_GNU_SOURCE -D_POSIX_C_SOURCE=200809L -D__GNUC__=13 -Wno-double-promotion -Wno-macro-redefined")
+get_filename_component(PS4_REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+# Release hygiene: keep developer, SDK and dependency roots out of __FILE__,
+# assert strings and debug info.  Paths that come from prebuilt archives are
+# handled separately by the release pipeline.
+set(PS4_FILE_PREFIX_MAP
+    "-ffile-prefix-map=${PS4_REPO_ROOT}=/kodi -ffile-prefix-map=${PS4SDK}=/ps4sdk -ffile-prefix-map=${DEPS_PS4}=/kodi-deps -ffile-prefix-map=${OPENGNM_PATH}=/opengnm")
+
+set(CMAKE_C_FLAGS "--target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -fdata-sections -ffunction-sections -nostdinc -isysroot ${PS4SDK} -isystem ${PS4SDK}/include -isystem ${PS4SDK}/include/c++/v1 -isystem ${CLANG_RESOURCE_DIR}/include ${PS4_FILE_PREFIX_MAP} -D_GNU_SOURCE -D_POSIX_C_SOURCE=200809L -D__GNUC__=13 -Wno-double-promotion -Wno-macro-redefined")
 # Extra defines for a specific target build, set through the cache by the
 # build scripts (eg the PS4 SDK headers lack some socket constants).
 if(PS4_EXTRA_C_FLAGS)
   string(APPEND CMAKE_C_FLAGS " ${PS4_EXTRA_C_FLAGS}")
 endif()
-set(CMAKE_CXX_FLAGS "--target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -fdata-sections -ffunction-sections -nostdinc -isysroot ${PS4SDK} -isystem ${PS4SDK}/include -isystem ${PS4SDK}/include/c++/v1 -isystem ${CLANG_RESOURCE_DIR}/include -include ranges -D_GNU_SOURCE -D_POSIX_C_SOURCE=200809L -D__GNUC__=13 -D__FreeBSD_version=900000 -Wno-double-promotion -Wno-macro-redefined")
+set(CMAKE_CXX_FLAGS "--target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -fdata-sections -ffunction-sections -nostdinc -isysroot ${PS4SDK} -isystem ${PS4SDK}/include -isystem ${PS4SDK}/include/c++/v1 -isystem ${CLANG_RESOURCE_DIR}/include ${PS4_FILE_PREFIX_MAP} -include ranges -D_GNU_SOURCE -D_POSIX_C_SOURCE=200809L -D__GNUC__=13 -D__FreeBSD_version=900000 -Wno-double-promotion -Wno-macro-redefined")
 # The compiler driver adds a PT_INTERP segment with the interpreter path,
 # but the SDK linker script already stores it at the start of .text.  The
 # loader only expects the one in .text, and the extra segment makes the
@@ -98,8 +105,7 @@ include_directories(BEFORE SYSTEM ${PS4SDK}/include/orbis ${PS4SDK}/include/c++/
 # The GUI renders through our own GLES2/EGL shim over sceGnm instead of
 # Piglet.  Static archives go before the system libraries that satisfy them.
 # This file is included before project(), so CMAKE_SOURCE_DIR is not set yet.
-# CMAKE_CURRENT_LIST_DIR is <repo>/cmake; the repository root is its parent.
-get_filename_component(PS4_REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+# PS4_REPO_ROOT was resolved above for the prefix map.
 set(GLSHIM_LIB "${PS4_REPO_ROOT}/tools/gnm-engine/glshim/libglshim.a")
 set(OPENGNM_LIB "${OPENGNM_PATH}/libopengnm.a")
 # Only the Kodi executable needs our renderer.  External dependency builds
@@ -108,11 +114,11 @@ set(OPENGNM_LIB "${OPENGNM_PATH}/libopengnm.a")
 # them (a missing libopengnm.a breaks FreeType's try_compile).
 if(EXISTS "${GLSHIM_LIB}" AND EXISTS "${OPENGNM_LIB}")
   link_libraries(${GLSHIM_LIB} ${OPENGNM_LIB} SceGnmDriver SceVideoOut SceAudioOut ScePad
-                 SceUserService SceSysmodule SceSystemService SceShellCoreUtil SceRtc SceNet
-                 SceNetCtl SceHttp SceSsl SceAppContent SceLncUtil lzma ssl crypto)
+                 SceUserService SceSysmodule SceSystemService SceNet
+                 SceNetCtl SceHttp SceSsl SceLncUtil lzma ssl crypto)
 else()
-  link_libraries(SceAudioOut ScePad SceUserService SceSysmodule SceSystemService SceShellCoreUtil
-                 SceRtc SceNet SceNetCtl SceHttp SceSsl SceAppContent SceLncUtil lzma ssl crypto)
+  link_libraries(SceAudioOut ScePad SceUserService SceSysmodule SceSystemService
+                 SceNet SceNetCtl SceHttp SceSsl SceLncUtil lzma ssl crypto)
 endif()
 
 # PS4 libc provides iconv in libc.a; skip CMake's link test which

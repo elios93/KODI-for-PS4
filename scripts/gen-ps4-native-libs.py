@@ -544,7 +544,7 @@ def main():
     for e in linked:
         lines.append(f"| `{e['library']}` | {e['domain']} | {e['symbols']} | {e['load']} | {e['purpose'] or '—'} | {e['translator'] or '—'} |")
     lines.append("")
-    lines.append("El linker recibe además `SceAppContent`, `SceRtc` y `SceShellCoreUtil`, pero `--as-needed` las descarta porque no hay símbolos; `check --strict` las marca hasta el cleanup.")
+    lines.append("El linker ya no recibe `SceAppContent`, `SceRtc` ni `SceShellCoreUtil`: `scripts/trim-ps4-dep-link-flags.py` los retira de la metadata de dependencias y `check --strict` pasa.")
     lines.append("")
     lines.append("## Cargadas en runtime")
     lines.append("")

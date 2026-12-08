@@ -4,11 +4,15 @@ A source-only port of **Kodi 22.0 RC2 Piers** to the PlayStation 4,
 built with the OpenOrbis toolchain and a small GLES2/EGL translator on
 top of **sceGnm + sceVideoOut** (no Piglet/OpenGL).
 
-The Kodi PS4 **runtime environment is official**. The current runtime
-release is **`0.1.4a`** (binary `APP_VER` `0.1.4a`), published as tag
-`v0.1.4a`. The latest console-validated binary package is **`0.1.4a`**; the
-previous validated release is **`0.1.3`**. Diagnostic builds `0.1.4b`,
-`0.1.4c`, … are test probes, not releases.
+The Kodi PS4 **runtime environment is official**. The published runtime
+release is **`0.1.4a`** (binary `APP_VER` `0.1.4a`), tag `v0.1.4a`.
+The latest validated local candidate is **`0.1.4ay`** (`APP_VER`
+`0.1.4ay`), a development build that is **not published**. It fixes the
+playback stop/start deadlock and the black Home/lost focus after
+playback, and adds the native HTTP connection pool. This source snapshot
+is **`0.1.5-alpha-1`** (`v0.1.5-alpha-1`); the planned binary label is
+`0.1.5a1` (not built). Earlier `0.1.4b`–`0.1.4u` builds were test probes,
+not releases.
 
 This repository contains **only the port**: patch series, overlay,
 translators, platform glue, build scripts and public documentation.
@@ -42,26 +46,24 @@ working tree.
 
 | Item | Value |
 |---|---|
-| Official runtime | `0.1.4a` |
-| Source release | `0.1.4a` (tag `v0.1.4a`) |
-| Binary `APP_VER` | `0.1.4a` |
-| Latest validated binary | `0.1.4a` (`APP_VER` `0.1.4a`) |
-| Previous validated binary | `0.1.3` (`APP_VER` `0.1.3`) |
+| Published runtime | `0.1.4a` |
+| Source release | `0.1.5-alpha-1` (tag `v0.1.5-alpha-1`) |
+| Binary `APP_VER` candidate | `0.1.4ay` (not published) |
+| Planned binary label | `0.1.5a1` (not built) |
 | Kodi base | 22.0 RC2 Piers (`d686683a55d5`) |
-| Runtime mode | runtime-only: no static PVR, no FBNeo/FB Alpha |
-| Build | 0 errors / 0 warnings, `pkg_validate` PASS |
-| Runtime code | console-validated as `0.1.3bd` |
+| Runtime mode | runtime-only: no static PVR, no game cores |
+| Build | `release-audit` PASS, `pkg_validate` PASS |
+| Runtime code | `0.1.4ay` validated on console (2026-12-07) |
 
-The runtime environment is official. `0.1.4a` is the first official
-runtime-only release line; its runtime code is the same one validated on
-a PS4 as `0.1.3bd`: boot, memory owners, thread stacks, log rotation and
-clean shutdown. The `0.1.4a` binary builds with 0 errors / 0 warnings, passes
-`pkg_validate` and is validated on console 2026-12-03: boot PASS, clean
-Quit (`Application stopped`, `PS4RUNTIME stop`, `Exiting`), `crash.log`
-0 B and no coredump/SIGSYS. Diagnostic builds (`0.1.4b`, `0.1.4c`, …)
-are test probes. Binary packages are distributed
-separately; this repository contains no PKGs, logs, sessions or console
-captures.
+The runtime environment is official. `0.1.4a` is the published
+runtime-only release. `0.1.4ay` is the latest validated local candidate,
+**not published**: runtime-only, no static PVR and no game cores; it
+adds the playback busy-dialog backport, the active-Home memory-release
+guard and the native HTTP connection pool. The source snapshot is
+`0.1.5-alpha-1`; the planned binary label `0.1.5a1` is not built yet.
+Nothing is published before console validation and the publication
+decision. Binary packages are distributed separately; this repository
+contains no PKGs, logs, sessions or console captures.
 
 ## Features
 
@@ -80,7 +82,9 @@ captures.
 - **Hardware profile:** model, firmware, language, date/time, time zone,
   HDMI mode, safe area, HDR10 capability and network are detected on
   first boot. Kodi applies the console time zone and locale.
-- **Python:** embedded CPython 3.14.6 with the 2-byte `wchar_t` shim set.
+- **Python:** embedded CPython 3.14.6 with the 2-byte `wchar_t` shim set;
+  the `0.1.4ay` candidate includes the one-time stdlib extraction and the
+  Orbis `stat`/`O_CLOEXEC`/`mode_t`/ZIP/SQLite fixes.
 - **PS4 apps:** `LaunchPS4App(titleId)` launches a title through
   `sceLncUtilLaunchApp`.
 
@@ -249,9 +253,12 @@ Third-party components under `tools/` keep their own licenses.
 
 ### Why does the runtime use `0.1.4a`, `0.1.4b`, …?
 
-`0.1.4a` is the first official runtime-only release and the official
-source tag is `v0.1.4a`. `0.1.4b`, `0.1.4c`, … are diagnostic builds and
-are not published as releases.
+`0.1.4a` is the published runtime-only release and the source tag is
+`v0.1.4a`. `0.1.4b`–`0.1.4u` were diagnostic builds and are not
+published as releases. `0.1.4ay` is the latest validated local
+candidate and remains unpublished pending the second-add-on matrix and
+the slim `0.1.5a1` package. The current source snapshot is
+`0.1.5-alpha-1`, tagged `v0.1.5-alpha-1`.
 
 ### Where is the PKG?
 

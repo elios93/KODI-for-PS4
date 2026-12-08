@@ -1,14 +1,12 @@
 # Kodi PS4 — public status
 
-**Updated:** 2026-12-03
+**Updated:** 2026-12-07
 **Kodi base:** 22.0-RC2 Piers (`d686683a55d50e576dd282f53fb2bf9914931b38`)
-**Official runtime environment:** `0.1.4a` (`APP_VER` `0.1.4a`, runtime-only).
-**Source release:** `v0.1.4a` (tag, code only).
-**Latest validated binary:** package `0.1.4a` (`APP_VER` `0.1.4a`), validated on console 2026-12-03.
-**Previous validated binary:** package `0.1.3` (`APP_VER` `0.1.3`), validated 2026-11-30.
-**Runtime code:** console-validated as `0.1.3bd`.
-**Diagnostics:** `0.1.4b` / `0.1.4c` (test probes, not releases).
-**Version order:** `0.1.4a` (official) → `0.1.4b`/`0.1.4c` (diagnostics) → `0.1.4d` (planned). Dates do not override the version order.
+**Published runtime environment:** `0.1.4a` (`APP_VER` `0.1.4a`, runtime-only).
+**Source release:** `v0.1.5-alpha-1` (tag, code only).
+**Latest validated local candidate:** `0.1.4ay` (`APP_VER` `0.1.4ay`), validated on console 2026-12-07; **not published**.
+**Planned binary label:** `0.1.5a1` (not built).
+**Working version (`VERSION`):** `0.1.5-alpha-1`.
 **Fallbacks:** `0.1.3ay` (runtime), `0.1.3b` (vanilla release).
 
 ## What works
@@ -25,32 +23,40 @@
 - First boot builds a generic hardware/TV profile (model, firmware,
   language, date/time, time zone, HDMI mode, safe area, HDR10 capability
   and network). Kodi applies the console time zone and locale.
-- Embedded CPython 3.14.6 with the 2-byte `wchar_t` shim set.
+- Embedded CPython 3.14.6 with the 2-byte `wchar_t` shim set. The
+  `0.1.4ay` candidate includes the one-time stdlib extraction and the
+  Orbis `stat`/`O_CLOEXEC`/`mode_t`/ZIP/SQLite fixes; `0.1.4a` remains
+  the published baseline.
 - PS4 applications can be launched through `LaunchPS4App(titleId)`.
 
-The runtime follows Kodi's own add-on manager. PVR, Python and game
-add-ons are contract loads; the port does not patch individual add-ons or
-emulators. The package never ships playlists, EPG data, artwork,
-credentials, console addresses or user paths.
+The runtime follows Kodi's own add-on manager. PVR, Python and binary
+add-ons are contract loads; the port does not patch individual add-ons.
+The package never ships playlists, EPG data, artwork, credentials, console
+addresses or user paths.
 
 ## Runtime line
 
-`0.1.4a` is the first official runtime-only release line: no static PVR
-add-on, no FBNeo/FB Alpha, no per-add-on patch. The build has **0 errors
-and 0 warnings**; the `0.1.4a` binary is validated on console 2026-12-03
-(boot PASS, clean Quit, `crash.log` 0 B, no coredump/SIGSYS). The same
-runtime code was validated on console:
+`0.1.4a` is the published runtime-only release. `0.1.4ay` is the latest
+validated local candidate, **not published**: runtime-only, no static
+PVR, no game cores and no per-add-on patch. It adds:
 
-- boot and runtime conformance pass;
-- owner accounting and quotas are present;
-- thread stacks are 512 KiB/1 MiB with no EAGAIN;
-- startup rotates `crash.log`/`thread.log`;
-- shutdown reaches `PS4RUNTIME stop` and `Exiting` without a coredump or
-  SIGSYS, using `sceSystemServiceLoadExec("exit")`.
+- the upstream busy-dialog backport that releases the graphics context
+  and frame-move guard while waiting for the player, fixing the playback
+  stop/start deadlock;
+- the active-Home guard in the pre-playback memory release, so returning
+  from video keeps the Home menu, its textures and the controller focus;
+- a native `libSceHttp` connection pool for FFmpeg HLS (clean-EOF reuse,
+  30 s TTL, one fresh retry);
+- the SELF/ELF module inspector, `sysconf` translation, the add-on shim
+  with a single host heap, and the Python `stat`/ZIP/SQLite/`sendfile`
+  fixes.
 
-The 10-cycle PVR soak is an add-on/legacy test and still fails at the 4th
-enable; it is not the runtime baseline. Binary packages are distributed
-through the package channel, not this repository.
+Console validation of `0.1.4ay` covered repeated playback start/stop,
+Stop/Select/Stop, Home/focus/Back, runtime conformance boot PASS and a
+0-byte `crash.log`. The second-add-on matrix, `inputstream.adaptive`/
+Widevine, visualizations/screensavers and the slim `0.1.5a1` package are
+still pending. Binary packages are distributed through the package
+channel, not this repository.
 
 ## Known limitations
 
@@ -58,10 +64,12 @@ through the package channel, not this repository.
 - Audio can hit `PORT_FULL` after repeated channel changes.
 - The full binary add-on matrix (`inputstream.adaptive`, DRM/Widevine,
   visualizations, screensavers) is not yet validated.
-- Generic PRX/SPRX loading and the multi-instance add-on lifecycle are
-  still in progress.
+- Game add-ons remain blocked: the available cores are not Orbis
+  SELF/PRX artifacts and the runtime does not link a game client.
 - HDR is announced only with a compatible display, a 10-bit swapchain
   and BT.2020/PQ metadata; otherwise the output is tone-mapped to SDR.
+- `0.1.4ay` is a development candidate; publication is pending the
+  second-add-on matrix and the slim `0.1.5a1` release package.
 
 ## Source layout
 

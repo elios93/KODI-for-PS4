@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -177,8 +178,8 @@ std::atomic<uint64_t> g_mapped{0};
 std::atomic<uint64_t> g_trimmed{0};
 
 /* A thread can pin its allocations to one direct-memory domain regardless of
- * size.  pvr.iptvsimple sets PS4_RAM_DOMAIN_P1 while it loads the M3U/EPG so
- * those buffers never compete for the small flexible pool.
+ * size.  A PVR add-on sets PS4_RAM_DOMAIN_P1 while it loads its playlist/EPG
+ * so those buffers never compete for the small flexible pool.
  *
  * Do NOT use thread_local here: the PS4 static binary lays the variable at a
  * negative %fs offset (movl -0xe0(%rax) after movq %fs:0x0) in a TLS block the
@@ -280,15 +281,18 @@ void RamLog(const char* format, ...)
   const size_t total =
       static_cast<size_t>(length) < sizeof(line) ? static_cast<size_t>(length) : sizeof(line) - 1;
 
-#if defined(__ORBIS__)
+#if defined(__ORBIS__) && PS4_DIAG
   const int fd = open("/data/kodi-ps4/ram.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
   if (fd >= 0)
   {
     (void)write(fd, line, total);
     close(fd);
   }
-#else
+#elif !defined(__ORBIS__)
   (void)fwrite(line, 1, total, stderr);
+#else
+  (void)line;
+  (void)total;
 #endif
 
   /* Unified log + crash ring: the same event is visible in ram.log, in
@@ -388,24 +392,6 @@ size_t ReserveBytes()
   return static_cast<size_t>(cached) * 1024ULL * 1024ULL;
 }
 
-size_t HeapThresholdBytes()
-{
-  int cached = g_heapThresholdKb.load(std::memory_order_relaxed);
-  if (cached < 0)
-  {
-    /* Cache the default even before /data is mounted: this function is on
-     * every wrapped allocation and must not re-read the environment or the
-     * policy file. */
-    cached = EnvInt("PS4_RAM_HEAP_KB", -1, -1, 4096);
-    if (cached < 0)
-      cached = FileInt("/data/kodi-ps4/heap-threshold-kb", -1, -1, 4096);
-    if (cached < 0)
-      cached = kDefaultHeapThresholdKb;
-    g_heapThresholdKb.store(cached, std::memory_order_relaxed);
-  }
-  return static_cast<size_t>(cached) * 1024ULL;
-}
-
 /* Flexible-memory policy (docs/MEMORY-POLICY.md).  flex is a scarce,
  * GPU-visible pool: keep a floor free and divert to the arena when an
  * allocation would eat it.  Values are read once from the policy file. */
@@ -413,11 +399,12 @@ struct MemPolicy
 {
   int floorMb;
   int criticalMb;
+  int thresholdKb;
 };
 
 MemPolicy LoadMemPolicy()
 {
-  MemPolicy policy{48, 16};
+  MemPolicy policy{48, 16, kDefaultHeapThresholdKb};
   FILE* file = std::fopen("/data/kodi-ps4/mem-policy.conf", "r");
   if (!file)
     return policy;
@@ -429,6 +416,9 @@ MemPolicy LoadMemPolicy()
       policy.floorMb = value;
     else if (std::sscanf(line, "flex_critical_mb=%d", &value) == 1 && value >= 4 && value <= 128)
       policy.criticalMb = value;
+    else if (std::sscanf(line, "direct_threshold_kb=%d", &value) == 1 && value >= 0 &&
+             value <= 4096)
+      policy.thresholdKb = value;
   }
   std::fclose(file);
   return policy;
@@ -436,7 +426,7 @@ MemPolicy LoadMemPolicy()
 
 const MemPolicy& Policy()
 {
-  static MemPolicy policy{48, 16};
+  static MemPolicy policy{48, 16, kDefaultHeapThresholdKb};
   static std::atomic<bool> loaded{false};
   if (!loaded.load(std::memory_order_relaxed) && access("/data/kodi-ps4", F_OK) == 0)
   {
@@ -444,6 +434,30 @@ const MemPolicy& Policy()
     loaded.store(true, std::memory_order_relaxed);
   }
   return policy;
+}
+
+/* Precedence: environment, per-run marker, policy file, code default.  Do
+ * not cache the default before /data is mounted; otherwise the policy file
+ * (and its direct_threshold_kb) would never be seen on a normal boot.  Once
+ * /data exists the value is cached and this path disappears from operator
+ * new. */
+size_t HeapThresholdBytes()
+{
+  int cached = g_heapThresholdKb.load(std::memory_order_relaxed);
+  if (cached < 0)
+  {
+    cached = EnvInt("PS4_RAM_HEAP_KB", -1, -1, 4096);
+    if (cached < 0 && access("/data/kodi-ps4", F_OK) == 0)
+    {
+      cached = FileInt("/data/kodi-ps4/heap-threshold-kb", -1, -1, 4096);
+      if (cached < 0)
+        cached = Policy().thresholdKb;
+    }
+    if (cached < 0)
+      return static_cast<size_t>(kDefaultHeapThresholdKb) * 1024ULL;
+    g_heapThresholdKb.store(cached, std::memory_order_relaxed);
+  }
+  return static_cast<size_t>(cached) * 1024ULL;
 }
 
 uint64_t AvailableDirect()
@@ -471,6 +485,47 @@ uint64_t DirectTotal()
 #else
   return 8ULL * 1024ULL * 1024ULL * 1024ULL;
 #endif
+}
+
+/* Allocation routing asks for the flexible/direct availability on a very
+ * hot path (operator new, Python, PVR).  sceKernelAvailable*MemorySize is a
+ * kernel call, so keep a short-lived sample: 50 ms for flex (the floor
+ * decision) and 100 ms for direct (the arena mapping guard).  A stale value
+ * only changes which pool is tried first; the allocator still falls back on
+ * failure, so this cannot turn a successful allocation into a failure. */
+constexpr int64_t kFlexSampleTtlUs = 50000;
+constexpr int64_t kDirectSampleTtlUs = 100000;
+
+struct RouteSample
+{
+  std::atomic<int64_t> stampUs{-1};
+  std::atomic<uint64_t> bytes{0};
+};
+
+RouteSample g_flexSample;
+RouteSample g_directSample;
+
+uint64_t SampleRoute(RouteSample& sample, uint64_t (*read)(), int64_t ttlUs)
+{
+  const int64_t now = std::chrono::duration_cast<std::chrono::microseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch())
+                          .count();
+  const int64_t stamp = sample.stampUs.load(std::memory_order_acquire);
+  if (stamp >= 0 && now >= stamp && now - stamp < ttlUs)
+    return sample.bytes.load(std::memory_order_relaxed);
+
+  int64_t expected = stamp;
+  if (sample.stampUs.compare_exchange_strong(expected, now, std::memory_order_acq_rel))
+  {
+    const uint64_t value = read();
+    sample.bytes.store(value, std::memory_order_relaxed);
+    return value;
+  }
+  /* Another thread is sampling.  Its previous value is a safe hint; if it
+   * has not published one yet, read directly instead of treating the pool
+   * as empty. */
+  const uint64_t cached = sample.bytes.load(std::memory_order_relaxed);
+  return cached != 0 ? cached : read();
 }
 
 /* Total direct memory minus the GPU/VideoOut reserve.  A marker or the
@@ -1180,6 +1235,7 @@ extern "C" void PS4RamHeapInit()
   if (!g_initialized.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
     return;
 
+#if PS4_DIAG
   ps4diag::RotateIfLarge("/data/kodi-ps4/ram.log", "/data/kodi-ps4/ram.old.log", 8 * 1024 * 1024);
   RamLog("policy flex_floor=%dMB flex_critical=%dMB threshold=%dKB", Policy().floorMb,
          Policy().criticalMb, static_cast<int>(HeapThresholdBytes() / 1024));
@@ -1193,6 +1249,7 @@ extern "C" void PS4RamHeapInit()
          static_cast<unsigned long long>(ArenaCapBytes() / 1024),
          static_cast<unsigned long long>(DirectTotal() / 1024),
          static_cast<unsigned long long>(ReserveBytes() / 1024));
+#endif
 
   /* Publish the marker as an environment variable so code that checks the
    * environment before /data is mounted still sees the heap enabled. */
@@ -1258,16 +1315,31 @@ extern "C" int ps4_ram_alloc_domain(size_t bytes)
   return ps4_ram_get_thread_domain();
 }
 
+extern "C" uint64_t ps4_ram_available_flexible()
+{
+  return SampleRoute(g_flexSample, AvailableFlexible, kFlexSampleTtlUs);
+}
+
+extern "C" uint64_t ps4_ram_available_direct()
+{
+  return SampleRoute(g_directSample, AvailableDirect, kDirectSampleTtlUs);
+}
+
 /* Single decision point: explicit hint first, then flex pressure, then the
  * size threshold.  Returns -1 to stay in flex. */
 extern "C" int ps4_ram_choose_domain(size_t bytes, int hint)
 {
   if (hint >= 0 && hint < PS4_RAM_DOMAIN_COUNT)
     return hint;
+  /* Small allocations stay in libc: the arena's 64-byte header plus the
+   * canary would add more overhead than the allocation itself, and this
+   * early return keeps the kernel availability query off the common path. */
+  if (bytes < kHintMinBytes)
+    return -1;
   if (!ps4_heap_enabled())
     return -1;
 
-  const uint64_t flex = AvailableFlexible();
+  const uint64_t flex = ps4_ram_available_flexible();
   const uint64_t critical = static_cast<uint64_t>(Policy().criticalMb) * 1024ULL * 1024ULL;
   const uint64_t floorBytes = static_cast<uint64_t>(Policy().floorMb) * 1024ULL * 1024ULL;
   if (flex <= critical)
@@ -1467,6 +1539,9 @@ extern "C" int ps4_ram_segment_count()
 
 extern "C" void ps4_ram_log_stats(const char* reason)
 {
+#if !PS4_DIAG
+  (void)reason;
+#else
   RamLog("stats reason=%s used=%zuKB mapped=%zuKB cap=%zuKB segments=%d cache=%d allocs=%llu "
          "frees=%llu failures=%llu trimmed=%llu direct_free=%lluKB flex_free=%lluKB",
          reason ? reason : "?", ps4_ram_used(-1) / 1024, ps4_ram_mapped() / 1024,
@@ -1485,10 +1560,14 @@ extern "C" void ps4_ram_log_stats(const char* reason)
            g_used[domain].load(std::memory_order_relaxed) / 1024,
            g_peak[domain].load(std::memory_order_relaxed) / 1024);
   }
+#endif
 }
 
 extern "C" void ps4_ram_log_tags(const char* reason)
 {
+#if !PS4_DIAG
+  (void)reason;
+#else
   /* Copy and reset the window under the lock, then log outside it: the
    * diagnostic write must not stall operator new. */
   TagStat snapshot[kMaxTagStats];
@@ -1526,6 +1605,7 @@ extern "C" void ps4_ram_log_tags(const char* reason)
     snapshot[best].windowBytes = 0;
     snapshot[best].windowAllocs = 0;
   }
+#endif
 }
 
 extern "C" bool ps4_heap_enabled()
@@ -1559,11 +1639,15 @@ extern "C" void* ps4_heap_alloc(size_t bytes, const char* tag)
 {
   if (bytes == 0)
     bytes = 1;
+  /* Common path: small objects belong in libc; skip the domain decision
+   * entirely instead of walking the policy for every operator new. */
+  if (bytes < kHintMinBytes)
+    return std::malloc(bytes);
 
   const int domain = ps4_ram_choose_domain(bytes, ps4_ram_alloc_domain(bytes));
   if (domain >= 0)
   {
-    const uint64_t available = AvailableDirect();
+    const uint64_t available = ps4_ram_available_direct();
     if (available == 0 || available > ReserveBytes() + SegmentBytes())
     {
       if (void* pointer = ps4_ram_alloc_ex(bytes, tag, PS4_RAM_DEFAULT, domain))
@@ -1578,11 +1662,19 @@ extern "C" void* ps4_heap_alloc_aligned(size_t bytes, size_t alignment, const ch
 {
   if (bytes == 0)
     bytes = 1;
+  if (bytes < kHintMinBytes)
+  {
+    void* pointer = nullptr;
+    if (posix_memalign(&pointer, alignment < sizeof(void*) ? sizeof(void*) : alignment, bytes) !=
+        0)
+      return nullptr;
+    return pointer;
+  }
 
   const int domain = ps4_ram_choose_domain(bytes, ps4_ram_alloc_domain(bytes));
   if (domain >= 0)
   {
-    const uint64_t available = AvailableDirect();
+    const uint64_t available = ps4_ram_available_direct();
     if (available == 0 || available > ReserveBytes() + SegmentBytes())
     {
       if (void* pointer = ps4_ram_alloc_aligned(bytes, alignment, tag, PS4_RAM_DEFAULT, domain))

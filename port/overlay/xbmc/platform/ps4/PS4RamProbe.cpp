@@ -8,7 +8,7 @@
 
 #include "PS4RamProbe.h"
 
-#if defined(__ORBIS__)
+#if defined(__ORBIS__) && PS4_DIAG
 
 #include "PS4Perf.h"
 #include "PS4RamHeap.h"
@@ -528,8 +528,6 @@ void PS4RamProbeStart()
 
 #else
 
-void PS4RamProbeStart()
-{
-}
+/* Non-Orbis or release builds use the inline no-op from PS4RamProbe.h. */
 
 #endif

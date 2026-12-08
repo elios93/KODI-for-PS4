@@ -51,7 +51,7 @@ fetch() {
 log "consola ${CONSOLE}:${CONSOLE_PORT} -> ${OUT}"
 
 for file in crash.log ram.log mem.log diag.log diag-ring-last.txt diag-out.txt \
-            glshim-shim.log thread.log perf.log boot-trace.log; do
+            glshim-shim.log thread.log thread-state.log perf.log boot-trace.log; do
   fetch "/data/kodi-ps4/${file}" "${file}" && ok "${file}" || log "sin ${file}"
 done
 

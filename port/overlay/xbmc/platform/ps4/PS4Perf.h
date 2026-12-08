@@ -10,6 +10,10 @@
 
 #include <cstdint>
 
+#ifndef PS4_DIAG
+#define PS4_DIAG 1
+#endif
+
 /* Lightweight cycle/telemetry layer for the PS4 runtime.
  *
  * The hot path only does relaxed atomics; formatting and logging happen in
@@ -30,6 +34,8 @@ enum Ps4PerfSlot : uint32_t
   PS4_PERF_INSTALL,
   PS4_PERF_COUNT
 };
+
+#if PS4_DIAG
 
 void PS4PerfInit();
 void PS4PerfShutdown();
@@ -60,3 +66,5 @@ private:
   Ps4PerfSlot m_slot;
   uint64_t m_start;
 };
+
+#endif // PS4_DIAG

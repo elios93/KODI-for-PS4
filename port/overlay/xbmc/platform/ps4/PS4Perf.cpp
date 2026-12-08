@@ -29,6 +29,8 @@
 #include <x86intrin.h>
 #endif
 
+#if PS4_DIAG
+
 namespace
 {
 
@@ -194,3 +196,5 @@ void PS4PerfAddCounter(Ps4PerfSlot slot, uint64_t count)
     return;
   g_slots[slot].events.fetch_add(count, std::memory_order_relaxed);
 }
+
+#endif // PS4_DIAG

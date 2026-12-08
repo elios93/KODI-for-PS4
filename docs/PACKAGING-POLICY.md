@@ -1,23 +1,26 @@
 # Packaging policy — Kodi PS4
 
-**Updated:** 2026-12-03
+**Updated:** 2026-12-04
 
 ## 1. One active package and one fallback
 
-- Keep one tested runtime package and, at most, one fallback.
+- Keep the published runtime (`0.1.4a`), the validated candidate
+  (`0.1.4v`, not published), the `0.1.4w` contract build (installed for
+  validation, not published) and at most one fallback.
 - The binary package is distributed separately from this code-only
-  repository.
+  repository. Nothing is uploaded before `0.1.4w` is closed.
 - Regenerate `SHA256SUMS` after every cleanup.
 - Do not accumulate intermediate builds.
 
 ## 2. Runtime-only by default
 
-- `SLIM_PKG=1` forces `SKIP_GAME_BUILD=1`: FBNeo/FB Alpha are not built.
+- `SLIM_PKG=1` forces `SKIP_GAME_BUILD=1`: game/emulator cores are not
+  built.
 - `SKIP_PVR_BUILD=1` avoids linking `pvr.iptvsimple`; Kodi resolves it.
 - `PS4_BUILTIN_PVR=OFF` and `PS4_BUILTIN_GAME=OFF` are the runtime
-  defaults. PVR and games are contract loads, not packaged content.
+  defaults. PVR and game add-ons are contract loads, not packaged content.
 - The host loads the add-ons Kodi resolves; it does not patch individual
-  add-ons or emulators.
+  add-ons.
 
 ## 3. Blank package
 

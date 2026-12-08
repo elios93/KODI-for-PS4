@@ -6,11 +6,11 @@
 #                                [--upload|--no-upload]
 #
 # Development (diagnostics, full media):
-#   PORT_DIR=port/diag, APP_VER=<base><letter>, SLIM_PKG=0
+#   PORT_DIR=port, APP_VER=<base><letter>, SLIM_PKG=0, PS4_DIAG=ON
 #   e.g. 0.1.2h, 0.1.2i, ...
 #
 # Production (release series, slim media):
-#   PORT_DIR=port,      APP_VER=<base>,         SLIM_PKG=1
+#   PORT_DIR=port, APP_VER=<base>,         SLIM_PKG=1, PS4_DIAG=OFF
 #   e.g. 0.1.2 (numbers only)
 #
 # Both are uploaded to /user/data/pkg and /data/FPKGi/Downloads with
@@ -61,11 +61,14 @@ log() { printf '\033[1;36m[variants]\033[0m %s\n' "$*"; }
 build_variant() {
   local kind="$1" port_dir="$2" version="$3" slim="$4"
   local name="kodi-ps4-${BASE}-${kind}.pkg"
-  log "construyendo ${kind}: PORT_DIR=${port_dir} APP_VER=${version} SLIM_PKG=${slim}"
+  local diag="ON"
+  [[ "$kind" == "prod" ]] && diag="OFF"
+  log "construyendo ${kind}: PORT_DIR=${port_dir} APP_VER=${version} SLIM_PKG=${slim} PS4_DIAG=${diag}"
   PORT_DIR="$ROOT_DIR/${port_dir}" \
   PORT_FORCE_APPLY=1 \
   VERSION="$version" \
   SLIM_PKG="$slim" \
+  PS4_DIAG="$diag" \
     "$ROOT_DIR/scripts/package-port.sh" "$kind"
   local built="$ROOT_DIR/dist/kodi-ps4-${version}.pkg"
   [[ -f "$built" ]] || { echo "ERROR: no se generó $built" >&2; exit 1; }
@@ -82,10 +85,12 @@ build_variant() {
 }
 
 if (( ! PROD_ONLY )); then
-  build_variant dev "port/diag" "${BASE}${DEV_LETTER}" 0
+  # One source series; PS4_DIAG=ON keeps the probes.  port/diag is kept only
+  # as historical evidence and is no longer a build input.
+  build_variant dev "port" "${BASE}${DEV_LETTER}" 0
 fi
 if (( ! DEV_ONLY )); then
-  build_variant prod "port" "${BASE}" 0
+  build_variant prod "port" "${BASE}" 1
 fi
 
 log "hecho"

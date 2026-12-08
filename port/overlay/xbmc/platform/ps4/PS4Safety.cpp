@@ -17,6 +17,8 @@
 
 #include <unistd.h>
 
+#if PS4_DIAG
+
 namespace
 {
 
@@ -92,3 +94,36 @@ uint64_t PS4SafetyHeartbeatAgeMs()
   const uint64_t now = PS4PerfNowUs();
   return now > last ? (now - last) / 1000 : 0;
 }
+
+#else
+
+void PS4SafetyInit() {}
+void PS4SafetyShutdown() {}
+bool PS4SafetyEnabled()
+{
+  return false;
+}
+bool PS4SafetyRangeOk(const void* base, size_t size, size_t offset, size_t len)
+{
+  if (base == nullptr && size != 0)
+    return false;
+  if (offset > size)
+    return false;
+  return len <= size - offset;
+}
+uint64_t PS4SafetyCanaryWrite(void*, size_t)
+{
+  return 0;
+}
+bool PS4SafetyCanaryCheck(const void*, size_t, uint64_t)
+{
+  return true;
+}
+void PS4SafetyBeat() {}
+uint64_t PS4SafetyHeartbeatAgeMs()
+{
+  return 0;
+}
+
+#endif // PS4_DIAG
+

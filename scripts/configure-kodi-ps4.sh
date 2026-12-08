@@ -21,6 +21,13 @@ NASM_EXECUTABLE="${NASM_EXECUTABLE:-${HOME}/kodi-build-deps/nasm-ps4/bin/nasm}"
 export PS4SDK
 export OO_PS4_TOOLCHAIN="$PS4SDK"
 export DEPS_PS4
+
+# Remove dead SceAppContent/SceRtc/SceShellCoreUtil flags baked into the
+# dependency .pc/CMake metadata; --as-needed drops them but they make the
+# native-library strict gate fail and add link noise.
+if [[ -f "$REPO_ROOT/scripts/trim-ps4-dep-link-flags.py" ]]; then
+  python3 "$REPO_ROOT/scripts/trim-ps4-dep-link-flags.py" "$DEPS_PS4" >/dev/null 2>&1 || true
+fi
 # Host build tools (flatc) must be found instead of the cross compiled ones.
 export CMAKE_PROGRAM_PATH="$HOST_TOOLS/bin${CMAKE_PROGRAM_PATH:+:$CMAKE_PROGRAM_PATH}"
 # The libraries cross built for the target have to win over the host packages
@@ -78,7 +85,7 @@ cmake -S "$KODI_SRC_DIR" -B "$BUILD_DIR" \
   -DCURL_LIBRARY="$DEPS_PS4/lib/libcurl.a" \
   -DCMAKE_DISABLE_FIND_PACKAGE_Dav1d=TRUE \
   -DPS4_BUILTIN_PVR="${PS4_BUILTIN_PVR:-OFF}" \
-  -DPS4_BUILTIN_GAME="${PS4_BUILTIN_GAME:-OFF}" \
+  -DPS4_DIAG="${PS4_DIAG:-ON}" \
   -DENABLE_INTERNAL_SWIG=OFF \
   "${PYTHON_ARGS[@]}" \
   "${STACK_CANARY_ARGS[@]}" \

@@ -25,7 +25,6 @@ from pathlib import Path
 
 REQUIRED = (
     "kodi.log",
-    "crash.log",
     "mem.log",
     "thread.log",
     "ram.log",
@@ -89,6 +88,7 @@ def parse_threads(text: str) -> dict:
     created: list[tuple[int, int]] = []
     exited = 0
     max_live = 0
+    budget_rejected = 0
     for line in session.splitlines():
         m = re.match(r"t=(\d+) THREAD create id=(\d+) stack=(\d+)", line)
         if m:
@@ -102,6 +102,10 @@ def parse_threads(text: str) -> dict:
         if m:
             live.pop(int(m.group(2)), None)
             exited += 1
+            continue
+        m = re.match(r"t=\d+ THREAD budget reject .*rejected=(\d+)", line)
+        if m:
+            budget_rejected = max(budget_rejected, int(m.group(1)))
     return {
         "created": len(created),
         "exited": exited,
@@ -111,6 +115,7 @@ def parse_threads(text: str) -> dict:
         "stacks": sorted({s for _, s in created}),
         "eagain": count_matches(r"result=35|EAGAIN", session),
         "guard_corrupt": count_matches(r"guard-exit .* status=corrupt", session),
+        "budget_rejected": budget_rejected,
     }
 
 
@@ -156,6 +161,19 @@ def parse_addons(text: str) -> dict:
     }
 
 
+def parse_modules(text: str) -> dict:
+    loads = re.findall(r"PS4MODULE loaded path=(\S+) handle=(\d+)", text)
+    unloads = re.findall(r"PS4MODULE unloaded path=(\S+)", text)
+    failures = count_matches(r"PS4MODULE (?:load|resolve|unload) failed", text)
+    cycles = [int(value) for value in re.findall(r"PS4ADDON cycles=(\d+)", text)]
+    return {
+        "loads": loads,
+        "unloads": unloads,
+        "failures": failures,
+        "cycles": cycles,
+    }
+
+
 def parse_owners(text: str) -> dict:
     events = re.findall(
         r"PS4OWNER id=(\S+) event=(\S+) active=(\d+) instances=(\d+) "
@@ -183,7 +201,7 @@ def parse_alloc_errors(ram_text: str) -> dict:
     rows = [(int(ts), line) for ts, line in
             re.findall(r"PS4RAM ts=(\d+) ([^\n]*)", ram_text)]
     if not rows:
-        return {"failures": 0, "bad_block": 0, "free_ignored": 0}
+        return {"failures": 0, "bad_block": 0, "free_ignored": 0, "owner_quota": 0}
     latest = max(ts for ts, _ in rows)
     # Ignore entries from earlier sessions (the file is append-only).
     session = "\n".join(line for ts, line in rows
@@ -235,6 +253,7 @@ def main() -> int:
     mem = read_text(log_dir / "mem.log")
     thread = read_text(log_dir / "thread.log")
     ram = read_text(log_dir / "ram.log")
+    shim = read_text(log_dir / "glshim-shim.log")
     diag = read_text(log_dir / "diag.log", 2 * 1024 * 1024)
 
     # Version and runtime identity.
@@ -272,6 +291,32 @@ def main() -> int:
         )
         for key, value in addons["events"].items():
             report.add(f"event-{key}", "PASS" if value else "WARN", str(value))
+
+        modules = parse_modules(kodi)
+        report.add(
+            "module-load",
+            "PASS" if modules["loads"] else "FAIL",
+            f"loaded={len(modules['loads'])}",
+        )
+        report.add(
+            "module-unload",
+            "PASS"
+            if modules["loads"] and len(modules["unloads"]) == len(modules["loads"])
+            else "FAIL",
+            f"loaded={len(modules['loads'])} unloaded={len(modules['unloads'])}",
+        )
+        report.add(
+            "module-errors",
+            "PASS" if modules["failures"] == 0 else "FAIL",
+            f"failures={modules['failures']}",
+        )
+        if modules["cycles"]:
+            max_cycles = max(modules["cycles"])
+            report.add(
+                "module-cycles",
+                "PASS" if max_cycles >= 100 else "WARN",
+                f"max={max_cycles}",
+            )
     else:
         report.add(
             "addon-lifecycle",
@@ -293,10 +338,12 @@ def main() -> int:
         f"orphan_instance={owners['orphan_instance']}",
     )
     accounted = [row for row in owners["dumps"] if int(row[6]) > 0 or int(row[7]) > 0]
+    owner_memory_status = "PASS" if accounted or args.mode == "boot" else "WARN"
+    owner_memory_note = " (boot: no owners yet)" if args.mode == "boot" and not accounted else ""
     report.add(
         "owner-memory",
-        "PASS" if accounted else "WARN",
-        f"owners_with_bytes={len(accounted)} dumps={len(owners['dumps'])}",
+        owner_memory_status,
+        f"owners_with_bytes={len(accounted)} dumps={len(owners['dumps'])}{owner_memory_note}",
     )
     report.add(
         "owner-quota",
@@ -312,6 +359,12 @@ def main() -> int:
         f"created={threads['created']} exited={threads['exited']} "
         f"live={threads['live']} max_live={threads['max_live']}",
     )
+    if require_destroy:
+        report.add(
+            "thread-exit-balance",
+            "PASS" if threads["live"] == 0 else "WARN",
+            f"live={threads['live']} created={threads['created']} exited={threads['exited']}",
+        )
     report.add(
         "thread-eagain",
         "PASS" if threads["eagain"] == 0 else "FAIL",
@@ -326,6 +379,11 @@ def main() -> int:
         "thread-guard",
         "PASS" if threads["guard_corrupt"] == 0 else "FAIL",
         f"corrupt={threads['guard_corrupt']}",
+    )
+    report.add(
+        "thread-budget",
+        "PASS" if threads["budget_rejected"] == 0 else "FAIL",
+        f"rejected={threads['budget_rejected']}",
     )
 
     # Memory floor.
@@ -343,6 +401,20 @@ def main() -> int:
         )
     else:
         report.add("flex-floor", "WARN", "no PS4MEM tick samples")
+
+    # Kernel internal memory (threads, mutexes, condition variables).  This is
+    # a separate pool from flexible/direct; when it runs out pthread_create
+    # and pthread_mutex_init fail with ENOMEM.
+    internal = [int(match) for match in re.findall(r"internal=(\d+)KB", mem)]
+    if internal:
+        minimum = min(internal)
+        report.add(
+            "kernel-internal",
+            "PASS" if minimum >= 2048 else "WARN",
+            f"min={minimum // 1024}MB samples={len(internal)}",
+        )
+    else:
+        report.add("kernel-internal", "PASS", "not reported in this bundle")
 
     # Allocator/arena errors.
     alloc = parse_alloc_errors(ram)
@@ -367,8 +439,12 @@ def main() -> int:
         f"owner_quota={alloc['owner_quota']}",
     )
 
-    # Crash evidence.
-    crash_current = (log_dir / "crash.log").read_bytes()
+    # Crash evidence.  A clean run may not create crash.log at all; treat
+    # absence as empty rather than crashing the parser.
+    crash_path = log_dir / "crash.log"
+    crash_current = crash_path.read_bytes() if crash_path.exists() else b""
+    if not crash_path.exists():
+        report.add("crash-log", "PASS", "crash.log absent (no crash evidence)")
     baseline_bytes = None
     if args.crash_baseline:
         try:
@@ -407,12 +483,66 @@ def main() -> int:
     else:
         report.add("free-trace", "PASS", "not enabled")
 
-    # Diagnostics session.
-    session = re.search(r"cat=diag evt=session .*", diag)
+    # Font atlas contract: the generic preload/rescale should not need a
+    # deferred cache flush during normal navigation.  A font/skin change can
+    # still force one, so keep this as WARN rather than FAIL.
+    font_flushes = count_matches(
+        r"PS4 font: deferred cache flush after atlas resize", kodi
+    )
+    report.add(
+        "font-atlas-flush",
+        "PASS" if font_flushes == 0 else "WARN",
+        f"deferred_flushes={font_flushes}",
+    )
+    atlas_rows = [
+        int(match.group(1))
+        for match in re.finditer(r"tex: font alpha R8 \d+x(\d+)", shim)
+    ]
+    if atlas_rows:
+        report.add(
+            "font-atlas-initial",
+            "PASS" if min(atlas_rows) >= 512 else "WARN",
+            f"min_rows={min(atlas_rows)} sizes={sorted(set(atlas_rows))}",
+        )
+    else:
+        report.add("font-atlas-initial", "PASS", "no glshim font rows in bundle")
+
+    # Kernel thread state (DIAG-02): thread-state.log is written on request
+    # by a dedicated watcher thread, so it is also available when the TTY
+    # worker is blocked.
+    thread_state = read_text(log_dir / "thread-state.log")
+    if thread_state:
+        states = [line for line in thread_state.splitlines() if line.startswith("tid=")]
+        on_lock = sum(1 for line in states if "on_lock=1" in line)
+        if states:
+            report.add("thread-state", "PASS", f"threads={len(states)} on_lock={on_lock}")
+        else:
+            report.add("thread-state", "WARN", "file present but no thread records")
+    else:
+        report.add("thread-state", "PASS", "not present")
+
+    # PS4Perf probes: frame, add-on script and texture upload.  perf.log is
+    # append-only; the last block is the most recent dump.
+    perf_log = read_text(log_dir / "perf.log")
+    if perf_log:
+        block = perf_log.split("PS4PERF tsc_mhz=")[-1]
+        slots = re.findall(r"slot=(\w+) samples=(\d+)", block)
+        samples = sum(int(count) for _, count in slots)
+        if samples:
+            report.add("perf-probes", "PASS", f"slots={len(slots)} samples={samples}")
+        else:
+            report.add("perf-probes", "WARN", "perf.log present but no samples")
+    else:
+        report.add("perf-probes", "PASS", "not present")
+
+    # Diagnostics session.  diag.log is append-only; use the last marker,
+    # not the first one from an old boot.
+    sessions = re.findall(r"cat=diag evt=session .*", diag)
+    session = sessions[-1] if sessions else None
     report.add(
         "diag-session",
         "PASS" if session else "WARN",
-        session.group(0)[:160] if session else "no session marker",
+        session[:160] if session else "no session marker",
     )
 
     if args.json:

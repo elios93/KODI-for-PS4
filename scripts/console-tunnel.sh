@@ -46,12 +46,14 @@ PS4_FTP_PORT="${PS4_FTP_PORT:-2121}"
 PS4_KLOG_PORT="${PS4_KLOG_PORT:-3232}"
 PS4_DEBUG_PORT="${PS4_DEBUG_PORT:-4646}"
 PS4_REMOTE_PORT="${PS4_REMOTE_PORT:-9295}"
+PS4_TTY_PORT="${PS4_TTY_PORT:-2324}"
 
 SHELL_LOCAL="${SHELL_LOCAL:-14180}"
 FTP_LOCAL="${FTP_LOCAL:-12121}"
 KLOG_LOCAL="${KLOG_LOCAL:-13232}"
 DEBUG_LOCAL="${DEBUG_LOCAL:-14646}"
 REMOTE_LOCAL="${REMOTE_LOCAL:-19295}"
+TTY_LOCAL="${TTY_LOCAL:-12324}"
 SOCKS_LOCAL="${SOCKS_LOCAL:-11080}"
 
 log() { printf '\033[1;36m[tunnel]\033[0m %s\n' "$*"; }
@@ -79,7 +81,7 @@ cmd_start() {
   fi
   rm -f "$PID_FILE"
 
-  for port in "$SHELL_LOCAL" "$FTP_LOCAL" "$KLOG_LOCAL" "$DEBUG_LOCAL" "$REMOTE_LOCAL" "$SOCKS_LOCAL"; do
+  for port in "$SHELL_LOCAL" "$FTP_LOCAL" "$KLOG_LOCAL" "$DEBUG_LOCAL" "$REMOTE_LOCAL" "$TTY_LOCAL" "$SOCKS_LOCAL"; do
     port_listening "$port" && fail "127.0.0.1:$port ya está ocupado; cambia el puerto local por entorno"
   done
 
@@ -96,6 +98,7 @@ cmd_start() {
     -L "127.0.0.1:${KLOG_LOCAL}:${CONSOLE}:${PS4_KLOG_PORT}" \
     -L "127.0.0.1:${DEBUG_LOCAL}:${CONSOLE}:${PS4_DEBUG_PORT}" \
     -L "127.0.0.1:${REMOTE_LOCAL}:${CONSOLE}:${PS4_REMOTE_PORT}" \
+    -L "127.0.0.1:${TTY_LOCAL}:${CONSOLE}:${PS4_TTY_PORT}" \
     -D "127.0.0.1:${SOCKS_LOCAL}" \
     "${RPI3_USER}@${RPI3}" >/dev/null 2>&1 &
   pid=$!
@@ -123,11 +126,13 @@ cmd_status() {
   printf '  %-22s -> %s:%s\n' "127.0.0.1:${KLOG_LOCAL}" "$CONSOLE" "$PS4_KLOG_PORT"
   printf '  %-22s -> %s:%s\n' "127.0.0.1:${DEBUG_LOCAL}" "$CONSOLE" "$PS4_DEBUG_PORT"
   printf '  %-22s -> %s:%s\n' "127.0.0.1:${REMOTE_LOCAL}" "$CONSOLE" "$PS4_REMOTE_PORT"
+  printf '  %-22s -> %s:%s (Kodi Python TTY)\n' "127.0.0.1:${TTY_LOCAL}" "$CONSOLE" "$PS4_TTY_PORT"
   printf '  %-22s -> SOCKS5\n' "127.0.0.1:${SOCKS_LOCAL}"
 
   echo
   echo "Ejemplos:"
   echo "  telnet 127.0.0.1 ${SHELL_LOCAL}"
+  echo "  nc 127.0.0.1 ${TTY_LOCAL}    # TTY Python dentro de Kodi"
   echo "  # FTP con transferencia de datos: usar la ruta IP"
   echo "  CONSOLE=<ps4-ip> CONSOLE_PORT=2121 ./scripts/console-collect-logs.sh build/logs"
 }
@@ -154,11 +159,13 @@ PS4_FTP_PORT=${PS4_FTP_PORT}
 PS4_KLOG_PORT=${PS4_KLOG_PORT}
 PS4_DEBUG_PORT=${PS4_DEBUG_PORT}
 PS4_REMOTE_PORT=${PS4_REMOTE_PORT}
+PS4_TTY_PORT=${PS4_TTY_PORT}
 SHELL_LOCAL=${SHELL_LOCAL}
 FTP_LOCAL=${FTP_LOCAL}
 KLOG_LOCAL=${KLOG_LOCAL}
 DEBUG_LOCAL=${DEBUG_LOCAL}
 REMOTE_LOCAL=${REMOTE_LOCAL}
+TTY_LOCAL=${TTY_LOCAL}
 SOCKS_LOCAL=${SOCKS_LOCAL}
 EOF
 }

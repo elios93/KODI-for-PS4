@@ -15,4 +15,3 @@ else
   exit 1
 fi
 echo "PkgTool built at PkgTool/bin/Debug/PkgTool.exe"
-```, path=scripts/build-pkgtool.sh

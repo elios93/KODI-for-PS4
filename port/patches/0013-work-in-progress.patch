@@ -1,18 +1,35 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index d5541cd4c0..c6230cbdcd 100644
+index d5541cd4c0..1c86cc7f4a 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -98,6 +98,9 @@ core_find_versions()
+@@ -98,6 +98,26 @@ core_find_versions()
  if(CORE_PLATFORM_NAME STREQUAL "ps4")
    # Marks the port for the code that is specific to the PS4.
    add_definitions(-DTARGET_PS4)
++  # Diagnostics, canaries, probes and trace files are development-only.
++  # Release packages are configured with -DPS4_DIAG=OFF so the artifact does
++  # not contain their symbols, strings or log paths; the release-audit gate
++  # checks this.  Keep it ON for the diagnostic series.
++  option(PS4_DIAG "Enable PS4 runtime diagnostics and probes" ON)
++  if(PS4_DIAG)
++    add_definitions(-DPS4_DIAG=1)
++  else()
++    add_definitions(-DPS4_DIAG=0)
++    # The release artifact must not carry source paths, probe symbols or
++    # debug sections from Kodi, libUPnP or the prebuilt SDK archives.
++    add_compile_options(-g0)
++  endif()
 +  # Route large C allocations (FFmpeg, curl, game cores) to the direct heap.
 +  add_link_options(-Wl,--wrap=malloc -Wl,--wrap=free -Wl,--wrap=realloc
-+                   -Wl,--wrap=calloc)
++                   -Wl,--wrap=calloc -Wl,--wrap=getcwd -Wl,--wrap=uname
++                   -Wl,--wrap=send -Wl,--wrap=recv -Wl,--wrap=sendto
++                   -Wl,--wrap=recvfrom -Wl,--wrap=sendmsg -Wl,--wrap=recvmsg
++                   -Wl,--wrap=sendfile -Wl,--wrap=clock_nanosleep
++                   -Wl,--wrap=sysconf)
    add_library(${APP_NAME_LC}::OpenGLES INTERFACE IMPORTED)
    set_target_properties(${APP_NAME_LC}::OpenGLES PROPERTIES
                                                  INTERFACE_INCLUDE_DIRECTORIES "${PS4SDK}/include"
-@@ -509,6 +512,13 @@ if(NOT CORE_SYSTEM_NAME STREQUAL android)
+@@ -509,6 +529,13 @@ if(NOT CORE_SYSTEM_NAME STREQUAL android)
    # The compiler driver adds libraries that the target does not use, the
    # linker would record them in DT_NEEDED even when they are not needed.
    target_link_options(${APP_NAME_LC} PRIVATE -Wl,--as-needed)
@@ -26,7 +43,7 @@ index d5541cd4c0..c6230cbdcd 100644
    # Orbis links musl, whose pthread default stack is only 128 KiB.  Wrap the
    # creator so every Kodi thread gets at least 2 MiB (PlatformFreebsd.cpp).
    if(CMAKE_SYSTEM_NAME STREQUAL "Orbis")
-@@ -529,6 +539,44 @@ whole_archive(_MAIN_LIBRARIES ${core_DEPENDS})
+@@ -529,6 +556,23 @@ whole_archive(_MAIN_LIBRARIES ${core_DEPENDS})
  target_link_libraries(${APP_NAME_LC} ${_MAIN_LIBRARIES} lib${APP_NAME_LC} ${DEPLIBS})
  unset(_MAIN_LIBRARIES)
  
@@ -41,31 +58,10 @@ index d5541cd4c0..c6230cbdcd 100644
 +    "${DEPS_PS4}/lib/libpugixml.a")
 +endif()
 +
-+# PS4 game client: optional test core, never part of the runtime package.
-+# Kodi resolves game add-ons itself; the runtime must provide a generic
-+# loader, not link every emulator.  Enable only for a separate add-on test
-+# package with -DPS4_BUILTIN_GAME=ON.
-+if(CORE_PLATFORM_NAME STREQUAL "ps4" AND PS4_BUILTIN_GAME)
-+  target_link_libraries(${APP_NAME_LC}
-+    "-Wl,--whole-archive"
-+    "${DEPS_PS4}/lib/game.libretro-ps4.a"
-+    "-Wl,--no-whole-archive"
-+    "${DEPS_PS4}/lib/fbalpha2012_neogeo_libretro.a"
-+    "${DEPS_PS4}/lib/fbneo_libretro.a"
-+    "${DEPS_PS4}/lib/libps4wchar2.a"
-+    "${DEPS_PS4}/lib/librcheevoslib.a"
-+    "${DEPS_PS4}/lib/libtinyxml.a")
-+endif()
-+
-+# The built-in add-on registry is data-driven.  Only expose the entries that
-+# are actually linked into this executable; the runtime package has neither.
-+if(CORE_PLATFORM_NAME STREQUAL "ps4")
-+  if(PS4_BUILTIN_PVR)
-+    target_compile_definitions(addons_binary-addons PRIVATE PS4_BUILTIN_PVR=1)
-+  endif()
-+  if(PS4_BUILTIN_GAME)
-+    target_compile_definitions(addons_binary-addons PRIVATE PS4_BUILTIN_GAME=1)
-+  endif()
++# The built-in add-on registry is data-driven.  Only expose the PVR entry
++# when it is actually linked; the runtime package does not link game cores.
++if(CORE_PLATFORM_NAME STREQUAL "ps4" AND PS4_BUILTIN_PVR)
++  target_compile_definitions(addons_binary-addons PRIVATE PS4_BUILTIN_PVR=1)
 +endif()
 +
  if(${CORE_SYSTEM_NAME} MATCHES "windows")
@@ -222,6 +218,37 @@ index 6208185e50..063a4da9cb 100644
  /*----------------------------------------------------------------------
  |   NPT_NetworkInterface::GetNetworkInterfaces
  +---------------------------------------------------------------------*/
+diff --git a/lib/libUPnP/Neptune/Source/System/Bsd/NptBsdSockets.cpp b/lib/libUPnP/Neptune/Source/System/Bsd/NptBsdSockets.cpp
+index 08c30f6fad..5f0cd4ae4c 100644
+--- a/lib/libUPnP/Neptune/Source/System/Bsd/NptBsdSockets.cpp
++++ b/lib/libUPnP/Neptune/Source/System/Bsd/NptBsdSockets.cpp
+@@ -1186,7 +1186,7 @@ NPT_BsdSocketOutputStream::Write(const void*  buffer,
+         }
+ 
+         int flags = 0;
+-    #if defined(MSG_NOSIGNAL)
++    #if defined(MSG_NOSIGNAL) && !defined(__ORBIS__)
+         // for some BSD stacks, ask for EPIPE to be returned instead
+         // of sending a SIGPIPE signal to the process
+         flags |= MSG_NOSIGNAL;
+@@ -1265,7 +1265,7 @@ NPT_BsdSocketOutputStream::Flush()
+ 
+     // send an empty buffer to flush
+     int flags = 0;
+-#if defined(MSG_NOSIGNAL)
++#if defined(MSG_NOSIGNAL) && !defined(__ORBIS__)
+     // for some BSD stacks, ask for EPIPE to be returned instead
+     // of sending a SIGPIPE signal to the process
+     flags |= MSG_NOSIGNAL;
+@@ -1671,7 +1671,7 @@ NPT_BsdUdpSocket::Send(const NPT_DataBuffer&    packet,
+                            inet_address_length);
+     } else {
+         int flags = 0;
+-#if defined(MSG_NOSIGNAL)
++#if defined(MSG_NOSIGNAL) && !defined(__ORBIS__)
+         // for some BSD stacks, ask for EPIPE to be returned instead
+         // of sending a SIGPIPE signal to the process
+         flags |= MSG_NOSIGNAL;
 diff --git a/system/shaders/GLES/2.0/gles_pack.frag b/system/shaders/GLES/2.0/gles_pack.frag
 index 45f776ced9..22a9afbd6a 100644
 --- a/system/shaders/GLES/2.0/gles_pack.frag
@@ -876,7 +903,7 @@ index 96184740c5..976642a496 100644
  +        av_log(h, AV_LOG_DEBUG, "Failed to set TLS groups: %s\n", openssl_get_error(c));
  +#endif
 diff --git a/tools/depends/target/ffmpeg/CMakeLists.txt b/tools/depends/target/ffmpeg/CMakeLists.txt
-index 52fed894fc..4025378982 100644
+index 52fed894fc..320cf2491c 100644
 --- a/tools/depends/target/ffmpeg/CMakeLists.txt
 +++ b/tools/depends/target/ffmpeg/CMakeLists.txt
 @@ -58,9 +58,15 @@ list(APPEND ffmpeg_conf --disable-doc
@@ -896,7 +923,7 @@ index 52fed894fc..4025378982 100644
    else()
      list(APPEND ffmpeg_conf "--extra-cflags=${CMAKE_C_FLAGS}")
    endif()
-@@ -184,8 +190,11 @@ list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/008-ffmpeg-all-
+@@ -184,8 +190,12 @@ list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/008-ffmpeg-all-
  list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/009-ffmpeg-all-ps4-socket-cloexec-retry.patch)
  list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/010-ffmpeg-all-ps4-getaddrinfo-retry.patch)
  list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/011-ffmpeg-all-ps4-tcp-tuning.patch)
@@ -906,6 +933,7 @@ index 52fed894fc..4025378982 100644
 +list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/017-ffmpeg-all-ps4-videodec2.patch)
 +list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/018-ffmpeg-all-ps4-tls-session-resume.patch)
 +list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/019-ffmpeg-all-ps4-native-http.patch)
++list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/020-ffmpeg-all-ps4-http-pool.patch)
  
  include(ExternalProject)
  externalproject_add(ffmpeg
@@ -968,6 +996,96 @@ index 0960d122dd..9bec79f505 100644
    bool needsChecking = false;
    std::string loadPath;
  
+diff --git a/xbmc/ServiceManager.cpp b/xbmc/ServiceManager.cpp
+index d4871a77ca..92bcf599b1 100644
+--- a/xbmc/ServiceManager.cpp
++++ b/xbmc/ServiceManager.cpp
+@@ -114,12 +114,6 @@ bool CServiceManager::InitStageOne()
+   if (!m_Platform->InitStageOne())
+     return false;
+ 
+-#ifdef HAS_PYTHON
+-  m_XBPython = std::make_unique<XBPython>();
+-  CScriptInvocationManager::GetInstance().RegisterLanguageInvocationHandler(m_XBPython.get(),
+-                                                                            ".py");
+-#endif
+-
+   m_playlistPlayer = std::make_unique<PLAYLIST::CPlayListPlayer>();
+   m_slideShowDelegator = std::make_unique<CSlideShowDelegator>();
+ 
+@@ -129,6 +123,28 @@ bool CServiceManager::InitStageOne()
+   return true;
+ }
+ 
++#ifdef HAS_PYTHON
++bool CServiceManager::InitPython()
++{
++  if (m_XBPython)
++    return true;
++
++  m_XBPython = std::make_unique<XBPython>();
++  CScriptInvocationManager::GetInstance().RegisterLanguageInvocationHandler(m_XBPython.get(),
++                                                                            ".py");
++  if (!m_XBPython->BindingModulesLoaded())
++  {
++    /* Python is an optional extension host: a broken interpreter must not
++     * take Kodi down.  Script invokers check Py_IsInitialized() and fail
++     * the individual add-on instead. */
++    CLog::Log(LOGERROR,
++              "CServiceManager::{}: unable to initialize Python; continuing without scripts",
++              __FUNCTION__);
++  }
++  return true;
++}
++#endif
++
+ bool CServiceManager::InitStageTwo(const std::string& profilesUserDataFolder)
+ {
+ #if defined(__ORBIS__)
+@@ -138,16 +154,6 @@ bool CServiceManager::InitStageTwo(const std::string& profilesUserDataFolder)
+   KODI::PLATFORM::PS4::RemoveStaleDatabaseLocks(profilesUserDataFolder);
+ #endif
+ 
+-#ifdef HAS_PYTHON
+-  // checked here rather than at construction so the failure reaches kodi.log
+-  if (!m_XBPython->BindingModulesLoaded())
+-  {
+-    CLog::Log(LOGFATAL, "CServiceManager::{}: Unable to initialize the python binding modules",
+-              __FUNCTION__);
+-    return false;
+-  }
+-#endif
+-
+   // Initialize the addon database (must be before the addon manager is init'd)
+   try
+   {
+@@ -326,8 +332,11 @@ void CServiceManager::DeinitStageOne()
+   m_playlistPlayer.reset();
+   m_slideShowDelegator.reset();
+ #ifdef HAS_PYTHON
+-  CScriptInvocationManager::GetInstance().UnregisterLanguageInvocationHandler(m_XBPython.get());
+-  m_XBPython.reset();
++  if (m_XBPython)
++  {
++    CScriptInvocationManager::GetInstance().UnregisterLanguageInvocationHandler(m_XBPython.get());
++    m_XBPython.reset();
++  }
+ #endif
+ 
+   m_Platform->DeinitStageOne();
+diff --git a/xbmc/ServiceManager.h b/xbmc/ServiceManager.h
+index 510d96fc5a..78494cf35f 100644
+--- a/xbmc/ServiceManager.h
++++ b/xbmc/ServiceManager.h
+@@ -175,6 +175,8 @@ public:
+   ADDON::CRepositoryUpdater& GetRepositoryUpdater();
+   CNetworkBase& GetNetwork();
+ #ifdef HAS_PYTHON
++  /*! Initialize the embedded Python runtime after app0/special paths are ready. */
++  bool InitPython();
+   XBPython& GetXBPython();
+ #endif
+ #if defined(HAS_FILESYSTEM_SMB)
 diff --git a/xbmc/TextureCache.cpp b/xbmc/TextureCache.cpp
 index 000d332ee7..62c8f7ec77 100644
 --- a/xbmc/TextureCache.cpp
@@ -1008,8 +1126,43 @@ index 000d332ee7..62c8f7ec77 100644
  }
  } // namespace
  
+diff --git a/xbmc/addons/Addon.cpp b/xbmc/addons/Addon.cpp
+index c8b928be95..105edaa2b2 100644
+--- a/xbmc/addons/Addon.cpp
++++ b/xbmc/addons/Addon.cpp
+@@ -339,6 +339,11 @@ void CAddon::ResetSettings(AddonInstanceId id /* = ADDON_SETTINGS_ID */)
+   m_settings.erase(id);
+ }
+ 
++void CAddon::ResetAllSettings()
++{
++  m_settings.clear();
++}
++
+ bool CAddon::LoadUserSettings(AddonInstanceId id /* = ADDON_SETTINGS_ID */)
+ {
+   if (!SettingsInitialized(id) && !InitSettings(id))
+diff --git a/xbmc/addons/Addon.h b/xbmc/addons/Addon.h
+index c5028bb5c2..37bd07749c 100644
+--- a/xbmc/addons/Addon.h
++++ b/xbmc/addons/Addon.h
+@@ -386,6 +386,14 @@ public:
+ 
+   void ResetSettings(AddonInstanceId id = ADDON_SETTINGS_ID) override;
+ 
++  /*! \brief Destroy all add-on and instance settings.
++   *
++   * Used while a binary add-on is still loaded, before its module is
++   * unloaded.  CSettingsManager objects can hold callbacks/strings owned by
++   * the add-on; destroying them after Unload() is not safe.
++   */
++  void ResetAllSettings();
++
+   /*! \brief retrieve the running instance of an add-on if it persists while running.
+    */
+   AddonPtr GetRunningInstance() const override { return AddonPtr(); }
 diff --git a/xbmc/addons/AddonInstaller.cpp b/xbmc/addons/AddonInstaller.cpp
-index 6cdef9d3c8..2d1be82193 100644
+index 6cdef9d3c8..a2396ac537 100644
 --- a/xbmc/addons/AddonInstaller.cpp
 +++ b/xbmc/addons/AddonInstaller.cpp
 @@ -31,6 +31,7 @@
@@ -1057,7 +1210,7 @@ index 6cdef9d3c8..2d1be82193 100644
    // check whether we already have the addon installing
    std::unique_lock lock(m_critSection);
    if (m_downloadJobs.contains(addon->ID()))
-@@ -691,6 +709,47 @@ bool CAddonInstallJob::Equals(const CJob* job) const
+@@ -691,6 +709,53 @@ bool CAddonInstallJob::Equals(const CJob* job) const
  
  bool CAddonInstallJob::DoWork()
  {
@@ -1078,7 +1231,10 @@ index 6cdef9d3c8..2d1be82193 100644
 +   * of a fixed 64 MB: a 75 KB weather addon does not need the same headroom
 +   * as a large binary addon.  It is still a safety net, not the final
 +   * behaviour. */
-+  if (KODI::MEMORY::GetAvailableFlexibleMemorySize() < 192ULL * 1024ULL * 1024ULL)
++  const uint64_t flexibleAtStart = KODI::MEMORY::GetAvailableFlexibleMemorySize();
++  const uint64_t directAtStart = KODI::MEMORY::GetAvailableDirectMemorySize();
++  const uint64_t availableAtStart = flexibleAtStart + directAtStart;
++  if (availableAtStart < 192ULL * 1024ULL * 1024ULL)
 +  {
 +    if (CServiceBroker::GetAppMessenger() &&
 +        CServiceBroker::GetAppMessenger()->IsGUIThread())
@@ -1091,12 +1247,15 @@ index 6cdef9d3c8..2d1be82193 100644
 +      std::max<uint64_t>(8ULL * 1024ULL * 1024ULL,
 +                         packageSize * 3ULL + 4ULL * 1024ULL * 1024ULL);
 +  const uint64_t flexible = KODI::MEMORY::GetAvailableFlexibleMemorySize();
-+  if (flexible > 0 && flexible < minimumFree)
++  const uint64_t direct = KODI::MEMORY::GetAvailableDirectMemorySize();
++  const uint64_t available = flexible + direct;
++  if (available > 0 && available < minimumFree)
 +  {
 +    CLog::Log(LOGERROR,
-+              "PS4 addon install: flex={} MB below {} MB for package {} KB; aborting {}",
-+              flexible / (1024ULL * 1024ULL), minimumFree / (1024ULL * 1024ULL),
-+              packageSize / 1024ULL, m_addon->ID());
++              "PS4 addon install: flex={} MB direct={} MB below {} MB for package {} KB; "
++              "aborting {}",
++              flexible / (1024ULL * 1024ULL), direct / (1024ULL * 1024ULL),
++              minimumFree / (1024ULL * 1024ULL), packageSize / 1024ULL, m_addon->ID());
 +    ReportInstallError(m_addon->ID(), m_addon->ID());
 +    return false;
 +  }
@@ -1105,7 +1264,7 @@ index 6cdef9d3c8..2d1be82193 100644
    m_currentType = CAddonInstallJob::TYPE_DOWNLOAD;
  
    SetTitle(StringUtils::Format(
-@@ -1082,9 +1141,11 @@ bool CAddonInstallJob::Install(const std::string &installFrom, const RepositoryP
+@@ -1082,9 +1147,11 @@ bool CAddonInstallJob::Install(const std::string &installFrom, const RepositoryP
    if (ShouldCancel(0, totalSteps))
      return false;
  
@@ -1120,7 +1279,7 @@ index 6cdef9d3c8..2d1be82193 100644
  
    // The first thing we do is install dependencies
    for (auto it = deps.begin(); it != deps.end(); ++it)
-@@ -1133,7 +1194,17 @@ bool CAddonInstallJob::Install(const std::string &installFrom, const RepositoryP
+@@ -1133,7 +1200,17 @@ bool CAddonInstallJob::Install(const std::string &installFrom, const RepositoryP
            const std::string& parentRepoId =
                m_addon->Origin().empty() && repo ? repo->ID() : m_addon->Origin();
  
@@ -1291,7 +1450,7 @@ index 420f786528..058f13c61a 100644
  
    if (!m_timer.Start(delta))
 diff --git a/xbmc/addons/binary-addons/AddonDll.cpp b/xbmc/addons/binary-addons/AddonDll.cpp
-index ea0b211c58..66eafbd878 100644
+index ea0b211c58..2ef27728cc 100644
 --- a/xbmc/addons/binary-addons/AddonDll.cpp
 +++ b/xbmc/addons/binary-addons/AddonDll.cpp
 @@ -31,7 +31,13 @@
@@ -1308,10 +1467,85 @@ index ea0b211c58..66eafbd878 100644
  #include <utility>
  
  using namespace KODI::MESSAGING;
-@@ -149,6 +155,18 @@ bool CAddonDll::LoadDll()
-   if (m_pDll)
-     return true;
+@@ -52,10 +58,67 @@ CAddonDll::CAddonDll(const AddonInfoPtr& addonInfo, AddonType addonType)
  
+ CAddonDll::~CAddonDll()
+ {
+-  if (m_initialized)
++  if (m_state != State::Unloaded || m_pDll)
+     Destroy();
+ }
+ 
++const char* CAddonDll::StateName(State state)
++{
++  switch (state)
++  {
++    case State::Unloaded:
++      return "Unloaded";
++    case State::Loaded:
++      return "Loaded";
++    case State::Created:
++      return "Created";
++    case State::Instances:
++      return "Instances";
++    case State::Destroying:
++      return "Destroying";
++  }
++  return "Unknown";
++}
++
++bool CAddonDll::IsTransitionAllowed(State from, State to)
++{
++  if (from == to)
++    return true;
++
++  switch (from)
++  {
++    case State::Unloaded:
++      return to == State::Loaded || to == State::Destroying;
++    case State::Loaded:
++      return to == State::Created || to == State::Destroying || to == State::Unloaded;
++    case State::Created:
++      return to == State::Instances || to == State::Destroying;
++    case State::Instances:
++      return to == State::Instances || to == State::Destroying;
++    case State::Destroying:
++      return to == State::Unloaded;
++  }
++  return false;
++}
++
++void CAddonDll::SetState(State next, const char* reason)
++{
++  if (m_state == next)
++    return;
++
++  if (!IsTransitionAllowed(m_state, next))
++  {
++    CLog::Log(LOGERROR, "ADDON: {} rejected lifecycle transition {} -> {} ({})", ID(),
++              StateName(m_state), StateName(next), reason != nullptr ? reason : "?");
++    return;
++  }
++
++  CLog::Log(LOGDEBUG, "ADDON: {} lifecycle {} -> {} ({})", ID(), StateName(m_state),
++            StateName(next), reason != nullptr ? reason : "?");
++  m_state = next;
++  m_initialized = (next == State::Created || next == State::Instances);
++}
++
+ std::string CAddonDll::GetDllPath(const std::string &libPath)
+ {
+   std::string strFileName = libPath;
+@@ -147,11 +210,31 @@ std::string CAddonDll::LibPath() const
+ bool CAddonDll::LoadDll()
+ {
+   if (m_pDll)
++  {
++    if (m_state == State::Unloaded)
++      SetState(State::Loaded, "already-loaded");
+     return true;
++  }
++
 +#if defined(TARGET_PS4)
 +  /* The PS4 SDK dlopen() is a stub.  Add-ons linked into the executable are
 +   * found through the generated static registry, not through ID branches. */
@@ -1320,25 +1554,67 @@ index ea0b211c58..66eafbd878 100644
 +    CLog::Log(LOGINFO, "ADDON: {} linked as built-in (dlopen unavailable)", ID());
 +    m_pDll = std::make_unique<DllAddon>();
 +    m_pDll->SetBuiltinFunctions(*builtin);
++    SetState(State::Loaded, "builtin");
 +    return true;
 +  }
 +#endif
-+
+ 
    std::string strFileName = LibPath();
    if (strFileName.empty())
++  {
++    SetState(State::Unloaded, "no-library-path");
      return false;
-@@ -174,6 +192,10 @@ bool CAddonDll::LoadDll()
++  }
+ 
+   /* Load the Dll */
+   m_pDll = std::make_unique<DllAddon>();
+@@ -160,6 +243,7 @@ bool CAddonDll::LoadDll()
+   if (!m_pDll->Load())
+   {
+     m_pDll.reset();
++    SetState(State::Unloaded, "load-failed");
+ 
+     std::string heading =
+         StringUtils::Format("{}: {}", CAddonInfo::TranslateType(Type(), true), Name());
+@@ -168,16 +252,36 @@ bool CAddonDll::LoadDll()
+     return false;
+   }
+ 
++  SetState(State::Loaded, "load");
+   return true;
+ }
+ 
  ADDON_STATUS CAddonDll::Create(KODI_ADDON_INSTANCE_STRUCT* firstKodiInstance)
  {
    CLog::Log(LOGDEBUG, "ADDON: Dll Initializing - {}", Name());
+-  m_initialized = false;
 +#if defined(TARGET_PS4)
 +  PS4OwnerScope ownerScope(ID().c_str());
 +  PS4RuntimeAddonEvent(ID().c_str(), "create-begin");
 +#endif
-   m_initialized = false;
  
++  /* RT-06: Create is idempotent while an instance set is alive and is
++   * rejected during teardown.  Re-running Create must not reset a live
++   * add-on base or orphan its instances. */
++  if (m_state == State::Created || m_state == State::Instances)
++  {
++    CLog::Log(LOGDEBUG, "ADDON: {} Create ignored in state {}", ID(), StateName(m_state));
++    return ADDON_STATUS_OK;
++  }
++  if (m_state == State::Destroying)
++  {
++    CLog::Log(LOGERROR, "ADDON: {} Create rejected while destroying", ID());
++    return ADDON_STATUS_PERMANENT_FAILURE;
++  }
++
++  m_initialized = false;
    if (!LoadDll())
-@@ -185,21 +207,42 @@ ADDON_STATUS CAddonDll::Create(KODI_ADDON_INSTANCE_STRUCT* firstKodiInstance)
+   {
++    SetState(State::Unloaded, "create-load-failed");
+     return ADDON_STATUS_PERMANENT_FAILURE;
+   }
+ 
+@@ -185,32 +289,63 @@ ADDON_STATUS CAddonDll::Create(KODI_ADDON_INSTANCE_STRUCT* firstKodiInstance)
    for (unsigned int id = ADDON_GLOBAL_MAIN; id <= ADDON_GLOBAL_MAX; ++id)
    {
      if (!CheckAPIVersion(id))
@@ -1370,8 +1646,13 @@ index ea0b211c58..66eafbd878 100644
 -  if (status == ADDON_STATUS_OK && m_interface.toAddon->create)
 -    status = m_interface.toAddon->create(m_interface.firstKodiInstance, &m_interface.addonBase);
 +    // "C" ABI related call, if on add-on used.
-+    if (status == ADDON_STATUS_OK && m_interface.toAddon->create)
-+      status = m_interface.toAddon->create(m_interface.firstKodiInstance, &m_interface.addonBase);
++    if (status == ADDON_STATUS_OK)
++    {
++      if (m_interface.toAddon == nullptr)
++        status = ADDON_STATUS_PERMANENT_FAILURE;
++      else if (m_interface.toAddon->create)
++        status = m_interface.toAddon->create(m_interface.firstKodiInstance, &m_interface.addonBase);
++    }
 +  }
 +  catch (const std::exception& e)
 +  {
@@ -1386,18 +1667,26 @@ index ea0b211c58..66eafbd878 100644
  
    if (status == ADDON_STATUS_OK)
    {
-@@ -207,7 +250,9 @@ ADDON_STATUS CAddonDll::Create(KODI_ADDON_INSTANCE_STRUCT* firstKodiInstance)
+-    m_initialized = true;
++    SetState(State::Created, "create");
    }
    else if (status == ADDON_STATUS_NEED_SETTINGS)
    {
 -    if ((status = TransferSettings(ADDON_SETTINGS_ID)) == ADDON_STATUS_OK)
+-      m_initialized = true;
 +    const ADDON_STATUS transferStatus = TransferSettings(ADDON_SETTINGS_ID);
 +    status = transferStatus;
 +    if (status == ADDON_STATUS_OK)
-       m_initialized = true;
++      SetState(State::Created, "create-settings");
      else
++    {
        new CAddonStatusHandler(ID(), ADDON_SETTINGS_ID, status, false);
-@@ -222,28 +267,50 @@ ADDON_STATUS CAddonDll::Create(KODI_ADDON_INSTANCE_STRUCT* firstKodiInstance)
++      Destroy();
++    }
+   }
+   else
+   { // Addon failed initialization
+@@ -222,76 +357,261 @@ ADDON_STATUS CAddonDll::Create(KODI_ADDON_INSTANCE_STRUCT* firstKodiInstance)
      std::string heading =
          StringUtils::Format("{}: {}", CAddonInfo::TranslateType(Type(), true), Name());
      HELPERS::ShowOKDialogLines(CVariant{ heading }, CVariant{ 24070 }, CVariant{ 24071 });
@@ -1420,30 +1709,73 @@ index ea0b211c58..66eafbd878 100644
 +  PS4OwnerScope ownerScope(ID().c_str());
 +  PS4RuntimeAddonEvent(ID().c_str(), "destroy");
 +#endif
-+  if (!m_pDll)
-+    return;
 +
++  if (m_state == State::Unloaded && !m_pDll)
+   {
+-    if (m_interface.toAddon->destroy)
+-      m_interface.toAddon->destroy(m_interface.addonBase);
+-    m_pDll->Unload();
++    m_initialized = false;
++    return;
+   }
+ 
+-  Interface_Base::DeInitInterface(m_interface);
++  SetState(State::Destroying, "destroy");
+ 
+-  if (m_pDll)
++  /* Ordered teardown: if the caller skips DestroyInstance, close every
++   * live instance before the base object and the module are unloaded. */
++  if (!m_usedInstances.empty())
+   {
+-    m_pDll.reset();
+-    CLog::Log(LOGINFO, "ADDON: Dll Destroyed - {}", Name());
++    CLog::Log(LOGWARNING, "ADDON: {} Destroy called with {} live instance(s); tearing down", ID(),
++              m_usedInstances.size());
++    for (auto it = m_usedInstances.begin(); it != m_usedInstances.end();)
++    {
++      if (m_interface.toAddon && m_interface.toAddon->destroy_instance)
++      {
++        try
++        {
++          m_interface.toAddon->destroy_instance(m_interface.addonBase, it->second);
++        }
++        catch (const std::exception& e)
++        {
++          CLog::Log(LOGERROR, "ADDON: {} threw during DestroyInstance: {}", ID(), e.what());
++        }
++        catch (...)
++        {
++          CLog::Log(LOGERROR, "ADDON: {} threw an unknown exception during DestroyInstance", ID());
++        }
++      }
++      it->second->hdl = nullptr;
++      it = m_usedInstances.erase(it);
++    }
+   }
+ 
+-  ResetSettings(ADDON_SETTINGS_ID);
++  if (!m_pDll)
++  {
++    m_interface.globalSingleInstance = nullptr;
++    m_interface.addonBase = nullptr;
++    SetState(State::Unloaded, "destroy-no-dll");
++    return;
++  }
+ 
+-  m_initialized = false;
 +  /* The add-on clears its own single-instance pointer in the instance
 +   * destructor.  Keep the host clear after destroy() so destroy_instance
 +   * still sees the live single-object marker and does not delete the module
 +   * a second time. */
 +  try
-   {
--    if (m_interface.toAddon->destroy)
++  {
 +    if (m_interface.toAddon && m_interface.toAddon->destroy)
-       m_interface.toAddon->destroy(m_interface.addonBase);
--    m_pDll->Unload();
-   }
--
--  Interface_Base::DeInitInterface(m_interface);
--
--  if (m_pDll)
++      m_interface.toAddon->destroy(m_interface.addonBase);
++  }
 +  catch (const std::exception& e)
-   {
--    m_pDll.reset();
--    CLog::Log(LOGINFO, "ADDON: Dll Destroyed - {}", Name());
++  {
 +    CLog::Log(LOGERROR, "ADDON: {} threw during Destroy: {}", ID(), e.what());
-   }
++  }
 +  catch (...)
 +  {
 +    CLog::Log(LOGERROR, "ADDON: {} threw an unknown exception during Destroy", ID());
@@ -1451,45 +1783,89 @@ index ea0b211c58..66eafbd878 100644
 +  m_interface.globalSingleInstance = nullptr;
 +  m_interface.addonBase = nullptr;
 +
++  /* Clear add-on and instance settings while the module is still loaded.
++   * Their CSettingsManager objects can hold callbacks/strings owned by the
++   * add-on; clearing them after Unload() crashes in CSettingDependency /
++   * CSettingsManager::Clear during CAddon base destruction. */
++  ResetAllSettings();
++
 +  m_pDll->Unload();
 +  Interface_Base::DeInitInterface(m_interface);
 +  m_pDll.reset();
 +  CLog::Log(LOGINFO, "ADDON: Dll Destroyed - {}", Name());
++
++  SetState(State::Unloaded, "destroyed");
+ }
  
-   ResetSettings(ADDON_SETTINGS_ID);
- 
-@@ -259,21 +326,64 @@ ADDON_STATUS CAddonDll::CreateInstance(KODI_ADDON_INSTANCE_STRUCT* instance)
- 
-   ADDON_STATUS status = ADDON_STATUS_OK;
- 
+ ADDON_STATUS CAddonDll::CreateInstance(KODI_ADDON_INSTANCE_STRUCT* instance)
+ {
+-  assert(instance != nullptr);
+-  assert(instance->functions != nullptr);
+-  assert(instance->info != nullptr);
+-  assert(instance->info->functions != nullptr);
++  if (instance == nullptr || instance->info == nullptr || instance->functions == nullptr ||
++      instance->info->functions == nullptr || instance->info->kodi == nullptr)
++  {
++    CLog::Log(LOGERROR, "ADDON: {} CreateInstance with invalid instance data", ID());
++    return ADDON_STATUS_PERMANENT_FAILURE;
++  }
++
 +#if defined(TARGET_PS4)
 +  PS4OwnerScope ownerScope(ID().c_str());
 +  PS4RuntimeAddonEvent(ID().c_str(), "instance-begin");
 +#endif
 +
 +  instance->hdl = nullptr;
+ 
+-  ADDON_STATUS status = ADDON_STATUS_OK;
++  if (m_state == State::Unloaded || m_state == State::Loaded)
++  {
++    const ADDON_STATUS createStatus = Create(instance);
++    if (createStatus != ADDON_STATUS_OK)
++      return createStatus;
++  }
+ 
+-  if (!m_initialized)
+-    status = Create(instance);
+-  if (status != ADDON_STATUS_OK)
+-    return status;
++  if (m_state == State::Destroying)
++  {
++    CLog::Log(LOGERROR, "ADDON: {} CreateInstance rejected while destroying", ID());
++    return ADDON_STATUS_PERMANENT_FAILURE;
++  }
 +
-   if (!m_initialized)
-     status = Create(instance);
++  if (m_state != State::Created && m_state != State::Instances)
++  {
++    CLog::Log(LOGERROR, "ADDON: {} CreateInstance rejected in state {}", ID(), StateName(m_state));
++    return ADDON_STATUS_PERMANENT_FAILURE;
++  }
 +
-   if (status != ADDON_STATUS_OK)
-     return status;
++  if (m_usedInstances.find(instance->info->kodi) != m_usedInstances.end())
++  {
++    CLog::Log(LOGERROR, "ADDON: {} duplicate instance handler {}", ID(), instance->info->kodi);
++    return ADDON_STATUS_PERMANENT_FAILURE;
++  }
  
    /* Check version of requested instance type */
--  if (!CheckAPIVersion(instance->info->type))
-+  const bool versionOk = CheckAPIVersion(instance->info->type);
-+  if (!versionOk)
+   if (!CheckAPIVersion(instance->info->type))
 +  {
-+    Destroy();
-     return ADDON_STATUS_PERMANENT_FAILURE;
++    CLog::Log(LOGERROR, "ADDON: {} rejected API version for instance type {}", ID(),
++              static_cast<int>(instance->info->type));
++    if (m_usedInstances.empty() && m_state == State::Created)
++      Destroy();
++    return ADDON_STATUS_PERMANENT_FAILURE;
 +  }
 +
 +  if (!m_interface.toAddon || !m_interface.toAddon->create_instance)
 +  {
-+    Destroy();
-+    return ADDON_STATUS_PERMANENT_FAILURE;
++    CLog::Log(LOGERROR, "ADDON: {} has no create_instance callback", ID());
++    if (m_usedInstances.empty())
++      Destroy();
+     return ADDON_STATUS_PERMANENT_FAILURE;
 +  }
 +
++  ADDON_STATUS status = ADDON_STATUS_PERMANENT_FAILURE;
 +  try
 +  {
 +    status = m_interface.toAddon->create_instance(m_interface.addonBase, instance);
@@ -1514,54 +1890,306 @@ index ea0b211c58..66eafbd878 100644
 +  if (status == ADDON_STATUS_OK && instance->hdl != nullptr)
    {
      m_usedInstances[instance->info->kodi] = instance;
++    SetState(State::Instances, "instance-created");
++    return ADDON_STATUS_OK;
    }
-+  else
+ 
+-  return status;
++  /* A failed instance must not be recorded for a later destroy.  If the
++   * add-on returned a partial handle, close it; keep other instances alive. */
++  if (instance->hdl != nullptr && m_interface.toAddon && m_interface.toAddon->destroy_instance)
 +  {
-+    if (status == ADDON_STATUS_OK)
-+      status = ADDON_STATUS_PERMANENT_FAILURE;
-+
-+    /* A failed instance must not be recorded for a later destroy. */
-+    instance->hdl = nullptr;
++    try
++    {
++      m_interface.toAddon->destroy_instance(m_interface.addonBase, instance);
++    }
++    catch (const std::exception& e)
++    {
++      CLog::Log(LOGERROR, "ADDON: {} threw cleaning failed instance: {}", ID(), e.what());
++    }
++    catch (...)
++    {
++      CLog::Log(LOGERROR, "ADDON: {} threw cleaning failed instance", ID());
++    }
 +  }
- 
-   return status;
++  instance->hdl = nullptr;
++
++  if (m_usedInstances.empty())
++    Destroy();
++
++  return status == ADDON_STATUS_OK ? ADDON_STATUS_PERMANENT_FAILURE : status;
  }
-@@ -283,10 +393,29 @@ void CAddonDll::DestroyInstance(const KODI_ADDON_INSTANCE_STRUCT* instance)
-   if (m_usedInstances.empty())
-     return;
  
+ void CAddonDll::DestroyInstance(const KODI_ADDON_INSTANCE_STRUCT* instance)
+ {
++  if (instance == nullptr || instance->info == nullptr)
++  {
++    CLog::Log(LOGERROR, "ADDON: {} DestroyInstance with invalid instance data", ID());
++    return;
++  }
++
+   if (m_usedInstances.empty())
++  {
++    CLog::Log(LOGWARNING, "ADDON: {} DestroyInstance called without live instances", ID());
+     return;
++  }
++
 +#if defined(TARGET_PS4)
 +  PS4OwnerScope ownerScope(ID().c_str());
 +#endif
-+
+ 
    auto it = m_usedInstances.find(instance->info->kodi);
-   if (it != m_usedInstances.end())
+-  if (it != m_usedInstances.end())
++  if (it == m_usedInstances.end())
++  {
++    CLog::Log(LOGWARNING, "ADDON: {} DestroyInstance for unknown handler {}", ID(),
++              instance->info->kodi);
++    return;
++  }
++
++  if (m_interface.toAddon && m_interface.toAddon->destroy_instance)
    {
 -    m_interface.toAddon->destroy_instance(m_interface.addonBase, it->second);
-+    if (m_interface.toAddon && m_interface.toAddon->destroy_instance)
+-    m_usedInstances.erase(it);
++    try
 +    {
-+      try
-+      {
-+        m_interface.toAddon->destroy_instance(m_interface.addonBase, it->second);
-+      }
-+      catch (const std::exception& e)
-+      {
-+        CLog::Log(LOGERROR, "ADDON: {} threw during DestroyInstance: {}", ID(), e.what());
-+      }
-+      catch (...)
-+      {
-+        CLog::Log(LOGERROR, "ADDON: {} threw an unknown exception during DestroyInstance",
-+                  ID());
-+      }
++      m_interface.toAddon->destroy_instance(m_interface.addonBase, it->second);
 +    }
-     m_usedInstances.erase(it);
++    catch (const std::exception& e)
++    {
++      CLog::Log(LOGERROR, "ADDON: {} threw during DestroyInstance: {}", ID(), e.what());
++    }
++    catch (...)
++    {
++      CLog::Log(LOGERROR, "ADDON: {} threw an unknown exception during DestroyInstance", ID());
++    }
    }
++  m_usedInstances.erase(it);
  
+   if (m_usedInstances.empty())
++  {
++    SetState(State::Destroying, "last-instance");
+     Destroy();
++  }
+ }
+ 
+ bool CAddonDll::IsInUse() const
+@@ -345,12 +665,44 @@ bool CAddonDll::DllLoaded(void) const
+ 
+ CAddonVersion CAddonDll::GetTypeVersionDll(int type) const
+ {
+-  return CAddonVersion(m_pDll ? m_pDll->GetAddonTypeVersion(type) : nullptr);
++  if (!m_pDll)
++    return CAddonVersion{};
++
++  try
++  {
++    return CAddonVersion(m_pDll->GetAddonTypeVersion(type));
++  }
++  catch (const std::exception& e)
++  {
++    CLog::Log(LOGERROR, "ADDON: {} threw reading type version: {}", ID(), e.what());
++    return CAddonVersion{};
++  }
++  catch (...)
++  {
++    CLog::Log(LOGERROR, "ADDON: {} threw an unknown exception reading type version", ID());
++    return CAddonVersion{};
++  }
+ }
+ 
+ CAddonVersion CAddonDll::GetTypeMinVersionDll(int type) const
+ {
+-  return CAddonVersion(m_pDll ? m_pDll->GetAddonTypeMinVersion(type) : nullptr);
++  if (!m_pDll)
++    return CAddonVersion{};
++
++  try
++  {
++    return CAddonVersion(m_pDll->GetAddonTypeMinVersion(type));
++  }
++  catch (const std::exception& e)
++  {
++    CLog::Log(LOGERROR, "ADDON: {} threw reading type min version: {}", ID(), e.what());
++    return CAddonVersion{};
++  }
++  catch (...)
++  {
++    CLog::Log(LOGERROR, "ADDON: {} threw an unknown exception reading type min version", ID());
++    return CAddonVersion{};
++  }
+ }
+ 
+ bool CAddonDll::SaveSettings(AddonInstanceId id /* = ADDON_SETTINGS_ID */)
+@@ -364,6 +716,27 @@ bool CAddonDll::SaveSettings(AddonInstanceId id /* = ADDON_SETTINGS_ID */)
+ 
+ ADDON_STATUS CAddonDll::TransferSettings(AddonInstanceId instanceId)
+ {
++  try
++  {
++    return TransferSettingsImpl(instanceId);
++  }
++  catch (const std::exception& e)
++  {
++    CLog::Log(LOGERROR, "ADDON: {} threw during TransferSettings: {}", ID(), e.what());
++    return ADDON_STATUS_UNKNOWN;
++  }
++  catch (...)
++  {
++    CLog::Log(LOGERROR, "ADDON: {} threw an unknown exception during TransferSettings", ID());
++    return ADDON_STATUS_UNKNOWN;
++  }
++}
++
++ADDON_STATUS CAddonDll::TransferSettingsImpl(AddonInstanceId instanceId)
++{
++  if (instanceId == ADDON_SETTINGS_ID && m_interface.toAddon == nullptr)
++    return ADDON_STATUS_UNKNOWN;
++
+   bool restart = false;
+   ADDON_STATUS reportStatus = ADDON_STATUS_OK;
+ 
+@@ -518,45 +891,64 @@ ADDON_STATUS CAddonDll::TransferSettings(AddonInstanceId instanceId)
+ 
+ bool CAddonDll::CheckAPIVersion(int type)
+ {
+-  /* check the API version */
+-  CAddonVersion kodiMinVersion(kodi::addon::GetTypeMinVersion(type));
+-  CAddonVersion addonVersion(m_pDll->GetAddonTypeVersion(type));
+-  CAddonVersion addonMinVersion = m_pDll->GetAddonTypeMinVersion_available()
+-                                      ? CAddonVersion(m_pDll->GetAddonTypeMinVersion(type))
+-                                      : addonVersion;
+-
+-  /* Check the global usage from addon
+-   * if not used from addon, empty version is returned
+-   */
+-  if (type <= ADDON_GLOBAL_MAX && addonVersion.empty())
+-    return true;
++  if (!m_pDll)
++  {
++    CLog::Log(LOGERROR, "ADDON: {} CheckAPIVersion without a loaded DLL", ID());
++    return false;
++  }
+ 
+-  /* If a instance (not global) version becomes checked must be the version
+-   * present.
+-   */
+-  if (kodiMinVersion > addonVersion ||
+-      addonMinVersion > CAddonVersion(kodi::addon::GetTypeVersion(type)))
+-  {
+-    CLog::Log(LOGERROR, "Add-on '{}' is using an incompatible API version for type '{}'. Kodi API min version = '{}/{}', add-on API version '{}/{}'",
+-      Name(),
+-      kodi::addon::GetTypeName(type),
+-      kodi::addon::GetTypeVersion(type),
+-      kodiMinVersion.asString(),
+-      addonMinVersion.asString(),
+-      addonVersion.asString());
+-
+-    if (CServiceBroker::GetGUI())
++  try
++  {
++    /* check the API version */
++    CAddonVersion kodiMinVersion(kodi::addon::GetTypeMinVersion(type));
++    CAddonVersion addonVersion(m_pDll->GetAddonTypeVersion(type));
++    CAddonVersion addonMinVersion = m_pDll->GetAddonTypeMinVersion_available()
++                                        ? CAddonVersion(m_pDll->GetAddonTypeMinVersion(type))
++                                        : addonVersion;
++
++    /* Check the global usage from addon
++     * if not used from addon, empty version is returned
++     */
++    if (type <= ADDON_GLOBAL_MAX && addonVersion.empty())
++      return true;
++
++    /* If a instance (not global) version becomes checked must be the version
++     * present.
++     */
++    if (kodiMinVersion > addonVersion ||
++        addonMinVersion > CAddonVersion(kodi::addon::GetTypeVersion(type)))
+     {
+-      CEventLog* eventLog = CServiceBroker::GetEventLog();
+-      if (eventLog)
+-        eventLog->AddWithNotification(
+-            std::make_shared<CNotificationEvent>(Name(), 24152, EventLevel::Error));
++      CLog::Log(LOGERROR, "Add-on '{}' is using an incompatible API version for type '{}'. Kodi API min version = '{}/{}', add-on API version '{}/{}'",
++        Name(),
++        kodi::addon::GetTypeName(type),
++        kodi::addon::GetTypeVersion(type),
++        kodiMinVersion.asString(),
++        addonMinVersion.asString(),
++        addonVersion.asString());
++
++      if (CServiceBroker::GetGUI())
++      {
++        CEventLog* eventLog = CServiceBroker::GetEventLog();
++        if (eventLog)
++          eventLog->AddWithNotification(
++              std::make_shared<CNotificationEvent>(Name(), 24152, EventLevel::Error));
++      }
++
++      return false;
+     }
+ 
++    return true;
++  }
++  catch (const std::exception& e)
++  {
++    CLog::Log(LOGERROR, "ADDON: {} threw during CheckAPIVersion: {}", ID(), e.what());
++    return false;
++  }
++  catch (...)
++  {
++    CLog::Log(LOGERROR, "ADDON: {} threw an unknown exception during CheckAPIVersion", ID());
+     return false;
+   }
+-
+-  return true;
+ }
+ 
+ } /* namespace ADDON */
+diff --git a/xbmc/addons/binary-addons/AddonDll.h b/xbmc/addons/binary-addons/AddonDll.h
+index 772e7e815d..66e0ef5c54 100644
+--- a/xbmc/addons/binary-addons/AddonDll.h
++++ b/xbmc/addons/binary-addons/AddonDll.h
+@@ -117,6 +117,22 @@ private:
+   CAddonDll(const CAddonDll&) = delete;
+   CAddonDll& operator=(const CAddonDll&) = delete;
+ 
++  /* RT-06: explicit lifecycle.  Invalid transitions are logged and rejected;
++   * Destroy is idempotent and always leaves the host in Unloaded. */
++  enum class State
++  {
++    Unloaded,
++    Loaded,
++    Created,
++    Instances,
++    Destroying,
++  };
++
++  static const char* StateName(State state);
++  static bool IsTransitionAllowed(State from, State to);
++  void SetState(State next, const char* reason);
++  State m_state{State::Unloaded};
++
+   /*!
+    * @brief Main addon creation call function
+    *
+@@ -146,6 +162,10 @@ private:
+ 
+   virtual ADDON_STATUS TransferSettings(AddonInstanceId instanceId);
+ 
++  /*! Body that talks to the add-on ABI; TransferSettings() contains all
++   *  exceptions so they cannot escape into Kodi. */
++  ADDON_STATUS TransferSettingsImpl(AddonInstanceId instanceId);
++
+   std::string m_parentLib;
+ 
+   /*!
 diff --git a/xbmc/addons/binary-addons/DllAddon.h b/xbmc/addons/binary-addons/DllAddon.h
-index f1090959c7..b48f105578 100644
+index f1090959c7..40abef11a9 100644
 --- a/xbmc/addons/binary-addons/DllAddon.h
 +++ b/xbmc/addons/binary-addons/DllAddon.h
-@@ -10,6 +10,70 @@
+@@ -10,6 +10,54 @@
  
  #include "DynamicDll.h"
  
@@ -1579,12 +2207,6 @@ index f1090959c7..b48f105578 100644
 +ADDON_STATUS ADDON_Create(void* addonInterface);
 +const char* ADDON_GetTypeVersion(int type);
 +const char* ADDON_GetTypeMinVersion(int type);
-+#endif
-+
-+#if defined(PS4_BUILTIN_GAME)
-+ADDON_STATUS GAME_ADDON_Create(void* addonInterface);
-+const char* GAME_ADDON_GetTypeVersion(int type);
-+const char* GAME_ADDON_GetTypeMinVersion(int type);
 +#endif
 +}
 +
@@ -1604,10 +2226,6 @@ index f1090959c7..b48f105578 100644
 +#if defined(PS4_BUILTIN_PVR)
 +      {"pvr.iptvsimple", &ADDON_Create, &ADDON_GetTypeVersion, &ADDON_GetTypeMinVersion},
 +#endif
-+#if defined(PS4_BUILTIN_GAME)
-+      {"game.libretro", &GAME_ADDON_Create, &GAME_ADDON_GetTypeVersion,
-+       &GAME_ADDON_GetTypeMinVersion},
-+#endif
 +      {nullptr, nullptr, nullptr, nullptr},
 +  };
 +
@@ -1619,12 +2237,6 @@ index f1090959c7..b48f105578 100644
 +      return &entry;
 +  }
 +
-+#if defined(PS4_BUILTIN_GAME)
-+  /* The core add-ons are metadata for the single game.libretro client. */
-+  if (addonId.rfind("game.libretro.", 0) == 0)
-+    return FindBuiltinAddon("game.libretro");
-+#endif
-+
 +  return nullptr;
 +}
 +#endif
@@ -1632,7 +2244,7 @@ index f1090959c7..b48f105578 100644
  class DllAddonInterface
  {
  public:
-@@ -21,6 +85,16 @@ public:
+@@ -21,6 +69,16 @@ public:
  
  class DllAddon : public DllDynamic, public DllAddonInterface
  {
@@ -1650,7 +2262,7 @@ index f1090959c7..b48f105578 100644
    DEFINE_METHOD1(ADDON_STATUS, Create, (void* p1))
    DEFINE_METHOD1(const char*, GetAddonTypeVersion, (int p1))
 diff --git a/xbmc/addons/kodi-dev-kit/include/kodi/AddonBase.h b/xbmc/addons/kodi-dev-kit/include/kodi/AddonBase.h
-index 607ddf3789..9038d35e1a 100644
+index 607ddf3789..29404b6d9b 100644
 --- a/xbmc/addons/kodi-dev-kit/include/kodi/AddonBase.h
 +++ b/xbmc/addons/kodi-dev-kit/include/kodi/AddonBase.h
 @@ -1049,7 +1049,13 @@ private:
@@ -1658,10 +2270,10 @@ index 607ddf3789..9038d35e1a 100644
      CAddonBase* base = static_cast<CAddonBase*>(hdl);
  
 -    if (CPrivateBase::m_interface->globalSingleInstance == nullptr && instance->hdl != base)
-+    /* Single-instance add-ons such as game.libretro use the add-on object
-+     * itself as the instance.  The host must only notify destroy_instance;
++    /* Single-instance add-ons use the add-on object itself as the
++     * instance.  The host must only notify destroy_instance;
 +     * ADDONBASE_Destroy deletes that object once.  Deleting it here too is
-+     * the double free seen when a game session closes. */
++     * the double free seen when a single-object session closes. */
 +    const bool singleObject =
 +        CPrivateBase::m_interface->globalSingleInstance == instance->hdl;
 +    if (!singleObject && instance->hdl != base)
@@ -1734,10 +2346,10 @@ index 7a2101fb78..baf8bdebb7 100644
      std::string strHMS;
      if (format == TIME_FORMAT_SECS)
 diff --git a/xbmc/application/Application.cpp b/xbmc/application/Application.cpp
-index 566ad1c04d..90e0ecd1e8 100644
+index 566ad1c04d..4ab354487f 100644
 --- a/xbmc/application/Application.cpp
 +++ b/xbmc/application/Application.cpp
-@@ -28,6 +28,16 @@
+@@ -28,6 +28,17 @@
  #include "TextureCache.h"
  #include "URL.h"
  #include "Util.h"
@@ -1745,6 +2357,7 @@ index 566ad1c04d..90e0ecd1e8 100644
 +#if defined(TARGET_PS4)
 +#include "platform/ps4/PS4AllocTrace.h"
 +#include "platform/ps4/PS4MemCanary.h"
++#include "platform/ps4/PS4Perf.h"
 +#include "platform/ps4/PS4Runtime.h"
 +
 +extern "C" uint64_t glShimGetGmemFreeKB(void);
@@ -1754,7 +2367,7 @@ index 566ad1c04d..90e0ecd1e8 100644
  #include "addons/AddonManager.h"
  #include "addons/AddonSystemSettings.h"
  #include "addons/RepositoryUpdater.h"
-@@ -61,6 +71,7 @@
+@@ -61,6 +72,7 @@
  #include "filesystem/Directory.h"
  #include "filesystem/DirectoryCache.h"
  #include "filesystem/DllLibCurl.h"
@@ -1762,7 +2375,7 @@ index 566ad1c04d..90e0ecd1e8 100644
  #include "filesystem/File.h"
  #include "music/MusicFileItemClassify.h"
  #include "network/DNSNameCache.h"
-@@ -182,8 +193,11 @@
+@@ -182,8 +194,11 @@
  #include <chrono>
  #include <cmath>
  #include <cstdint>
@@ -1774,7 +2387,7 @@ index 566ad1c04d..90e0ecd1e8 100644
  
  #include <tinyxml.h>
  
-@@ -257,6 +271,79 @@ extern "C" void __stdcall init_emu_environ();
+@@ -257,6 +272,79 @@ extern "C" void __stdcall init_emu_environ();
  extern "C" void __stdcall update_emu_environ();
  extern "C" void __stdcall cleanup_emu_environ();
  
@@ -1854,7 +2467,7 @@ index 566ad1c04d..90e0ecd1e8 100644
  bool CApplication::Create()
  {
    m_bStop = false;
-@@ -307,6 +394,17 @@ bool CApplication::Create()
+@@ -307,6 +395,17 @@ bool CApplication::Create()
    CDirectory::Create("special://logpath");
    CServiceBroker::GetLogging().Initialize(CSpecialProtocol::TranslatePath("special://logpath"));
  
@@ -1872,7 +2485,7 @@ index 566ad1c04d..90e0ecd1e8 100644
  #ifdef TARGET_POSIX //! @todo Win32 has no special://home/ mapping by default, so we
    //!       must create these here. Ideally this should be using special://home/ and
    //!      be platform agnostic (i.e. unify the InitDirectories*() functions)
-@@ -415,6 +513,9 @@ bool CApplication::Create()
+@@ -415,6 +514,9 @@ bool CApplication::Create()
    CUtil::InitRandomSeed();
  
    m_lastRenderTime = std::chrono::steady_clock::now();
@@ -1882,7 +2495,7 @@ index 566ad1c04d..90e0ecd1e8 100644
    return true;
  }
  
-@@ -565,6 +666,20 @@ bool CApplication::InitWindow(RESOLUTION res)
+@@ -565,6 +667,28 @@ bool CApplication::InitWindow(RESOLUTION res)
  
  bool CApplication::Initialize()
  {
@@ -1900,10 +2513,18 @@ index 566ad1c04d..90e0ecd1e8 100644
 +  PS4MemoryReserveInit();
 +  PS4MemCanaryLog("reserve-init");
 +#endif
++
++#ifdef HAS_PYTHON
++  /* app0 and special://xbmc are available after CreateGUI; initialize the
++   * embedded interpreter here instead of in CServiceManager::InitStageTwo. */
++  if (!m_ServiceManager->InitPython())
++    return false;
++#endif
++
    m_pActiveAE->Start();
    // restore AE's previous volume state
  
-@@ -632,6 +747,9 @@ bool CApplication::Initialize()
+@@ -632,6 +756,9 @@ bool CApplication::Initialize()
        ++iDots;
    }
    CServiceBroker::GetRenderSystem()->ShowSplash("");
@@ -1913,7 +2534,7 @@ index 566ad1c04d..90e0ecd1e8 100644
  
    if (!allDatabasesInitialized)
    {
-@@ -797,7 +915,13 @@ bool CApplication::Initialize()
+@@ -797,7 +924,13 @@ bool CApplication::Initialize()
        // activate the configured start window
        auto skin = CServiceBroker::GetGUI()->GetSkinInfo();
        int firstWindow = skin ? skin->GetFirstWindow() : WINDOW_HOME;
@@ -1927,7 +2548,7 @@ index 566ad1c04d..90e0ecd1e8 100644
  
        if (CServiceBroker::GetGUI()->GetWindowManager().IsWindowActive(WINDOW_STARTUP_ANIM))
        {
-@@ -845,6 +969,9 @@ bool CApplication::Initialize()
+@@ -845,6 +978,9 @@ bool CApplication::Initialize()
      CGUIMessage msg(GUI_MSG_NOTIFY_ALL, 0, 0, GUI_MSG_UI_READY);
      CServiceBroker::GetGUI()->GetWindowManager().SendThreadMessage(msg);
    }
@@ -1937,7 +2558,17 @@ index 566ad1c04d..90e0ecd1e8 100644
  
    return true;
  }
-@@ -2162,6 +2289,10 @@ bool CApplication::PlayFile(CFileItem item, const std::string& player, bool bRes
+@@ -912,6 +1048,9 @@ void ServiceCaptureTaps(CApplicationPlayer& player)
+ 
+ void CApplication::Render()
+ {
++#if defined(TARGET_PS4) && PS4_DIAG
++  PS4PerfScope perfFrame(PS4_PERF_FRAME);
++#endif
+   // do not render if we are stopped or in background
+   if (m_bStop)
+     return;
+@@ -2162,6 +2301,10 @@ bool CApplication::PlayFile(CFileItem item, const std::string& player, bool bRes
        dMsgCount > 0)
      CLog::LogF(LOGDEBUG, "Ignored {} playback thread messages", dMsgCount);
  
@@ -1948,7 +2579,7 @@ index 566ad1c04d..90e0ecd1e8 100644
    appPlayer->OpenFile(resolvedItem, appPlay.GetPlayerOptions(),
                        m_ServiceManager->GetPlayerCoreFactory(), appPlay.GetResolvedPlayer(), *this);
  
-@@ -2530,6 +2661,127 @@ void CApplication::ProcessSlow()
+@@ -2530,6 +2673,127 @@ void CApplication::ProcessSlow()
  
    CServiceBroker::GetGUI()->GetTextureManager().FreeUnusedTextures(5000);
  
@@ -2076,6 +2707,21 @@ index 566ad1c04d..90e0ecd1e8 100644
  #ifdef HAS_OPTICAL_DRIVE
    // checks whats in the DVD drive and tries to autostart the content (xbox games, dvd, cdda, avi files...)
    if (!appPlayer->IsPlayingVideo())
+diff --git a/xbmc/application/Application.h b/xbmc/application/Application.h
+index 8f6d71c860..ce05ea81c9 100644
+--- a/xbmc/application/Application.h
++++ b/xbmc/application/Application.h
+@@ -197,6 +197,10 @@ public:
+   */
+   void UnlockFrameMoveGuard();
+ 
++  /*! \brief Frame-move guard, exposed so a busy waiter can release it
++   *  while it waits instead of blocking the renderer configuration. */
++  CCriticalSection& GetFrameMoveGuard() { return m_frameMoveGuard; }
++
+ protected:
+   bool OnSettingsSaving() const override;
+   void PlaybackCleanup();
 diff --git a/xbmc/application/ApplicationMessageHandling.cpp b/xbmc/application/ApplicationMessageHandling.cpp
 index e18f4c7104..e6ae7e6f53 100644
 --- a/xbmc/application/ApplicationMessageHandling.cpp
@@ -2204,10 +2850,91 @@ index 20d709106f..c011c7608c 100644
        stream->m_syncState = CAESyncInfo::AESyncState::SYNC_INSYNC;
        stream->m_syncError.Flush(1000ms);
 diff --git a/xbmc/cores/DllLoader/SoLoader.cpp b/xbmc/cores/DllLoader/SoLoader.cpp
-index 08eef20917..9442dea71e 100644
+index 08eef20917..d284e0b2d9 100644
 --- a/xbmc/cores/DllLoader/SoLoader.cpp
 +++ b/xbmc/cores/DllLoader/SoLoader.cpp
-@@ -111,6 +111,11 @@ bool SoLoader::PerformLoad(const std::string& libPath)
+@@ -12,6 +12,10 @@
+ #include "utils/URIUtils.h"
+ #include "utils/log.h"
+ 
++#if defined(TARGET_PS4)
++#include "platform/ps4/PS4Runtime.h"
++#endif
++
+ #if defined(TARGET_DARWIN_EMBEDDED)
+ #include "platform/darwin/ios-common/DarwinEmbedUtils.h"
+ #endif
+@@ -36,6 +40,23 @@ bool SoLoader::Load()
+   if (m_soHandle != NULL)
+     return true;
+ 
++#if defined(TARGET_PS4)
++  const std::string strFileName = CSpecialProtocol::TranslatePath(GetFileName());
++  if (strFileName == "xbmc.so")
++  {
++    CLog::Log(LOGERROR, "PS4 PRX loader: internal xbmc.so is not a loadable module");
++    return false;
++  }
++
++  CLog::Log(LOGDEBUG, "Loading PRX: {}", strFileName);
++  if (!PS4ModuleLoad(strFileName.c_str(), &m_soHandle))
++  {
++    CLog::Log(LOGERROR, "Unable to load PRX {}", strFileName);
++    return false;
++  }
++  m_bLoaded = true;
++  return true;
++#else
+   const std::string strFileName = CSpecialProtocol::TranslatePath(GetFileName());
+   if (strFileName == "xbmc.so")
+   {
+@@ -56,15 +77,21 @@ bool SoLoader::Load()
+   }
+   m_bLoaded = true;
+   return true;
++#endif
+ }
+ 
+ void SoLoader::Unload()
+ {
++#if defined(TARGET_PS4)
++  if (m_soHandle)
++    PS4ModuleUnload(m_soHandle);
++#else
+   if (m_soHandle)
+   {
+     if (dlclose(m_soHandle) != 0)
+       CLog::Log(LOGERROR, "Unable to unload {}, reason: {}", GetName(), dlerror());
+   }
++#endif
+   m_bLoaded = false;
+   m_soHandle = NULL;
+ }
+@@ -78,6 +105,15 @@ int SoLoader::ResolveExport(const char* symbol, void** f, bool logging)
+     return 0;
+   }
+ 
++#if defined(TARGET_PS4)
++  if (!PS4ModuleResolve(m_soHandle, symbol, f))
++  {
++    if (logging)
++      CLog::Log(LOGWARNING, "Unable to resolve: {} {}", GetName(), symbol);
++    return 0;
++  }
++  return 1;
++#else
+   void* s = dlsym(m_soHandle, symbol);
+   if (!s)
+   {
+@@ -88,6 +124,7 @@ int SoLoader::ResolveExport(const char* symbol, void** f, bool logging)
+ 
+   *f = s;
+   return 1;
++#endif
+ }
+ 
+ bool SoLoader::IsSystemDll()
+@@ -111,6 +148,11 @@ bool SoLoader::PerformLoad(const std::string& libPath)
    const int flags = RTLD_LAZY;
    m_soHandle = dlopen(libPath.c_str(), flags);
    if (m_soHandle == nullptr)
@@ -4217,6 +4944,66 @@ index 1e62064726..53276a0322 100644
    }
  
    if (m_toneMapping)
+diff --git a/xbmc/dialogs/GUIDialogBusy.cpp b/xbmc/dialogs/GUIDialogBusy.cpp
+index f51d94b57c..f57e89125f 100644
+--- a/xbmc/dialogs/GUIDialogBusy.cpp
++++ b/xbmc/dialogs/GUIDialogBusy.cpp
+@@ -9,14 +9,37 @@
+ #include "GUIDialogBusy.h"
+ 
+ #include "ServiceBroker.h"
++#include "application/Application.h"
+ #include "guilib/GUIComponent.h"
+ #include "guilib/GUIWindowManager.h"
+ #include "threads/IRunnable.h"
++#include "threads/SingleLock.h"
+ #include "threads/Thread.h"
+ #include "utils/log.h"
++#include "windowing/GraphicContext.h"
++#include "windowing/WinSystem.h"
+ 
+ using namespace std::chrono_literals;
+ 
++namespace
++{
++/* Backport of upstream fbd28c7792: DoWaitOnEvent waited while holding the
++ * graphics context and the frame-move guard.  A renderer configuration
++ * (video thread) needs those locks, so a live-TV start could deadlock with
++ * the main thread waiting for the player event.  Release them around the
++ * wait, graphics context first to preserve LockFrameMoveGuard's order. */
++bool WaitUnlocked(CEvent& event, std::chrono::milliseconds duration)
++{
++  auto* winSystem = CServiceBroker::GetWinSystem();
++  if (!winSystem)
++    return event.Wait(duration);
++
++  CSingleExit exitGfx(winSystem->GetGfxContext());
++  CSingleExit exitFrameMove(g_application.GetFrameMoveGuard());
++  return event.Wait(duration);
++}
++} // namespace
++
+ class CBusyWaiter : public CThread
+ {
+   std::shared_ptr<CEvent> m_done;
+@@ -74,7 +97,7 @@ bool CGUIDialogBusy::Wait(IRunnable *runnable, unsigned int displaytime, bool al
+ bool CGUIDialogBusy::WaitOnEvent(CEvent &event, unsigned int displaytime /* = 100 */, bool allowCancel /* = true */)
+ {
+   bool cancelled = false;
+-  if (!event.Wait(std::chrono::milliseconds(displaytime)))
++  if (!WaitUnlocked(event, std::chrono::milliseconds(displaytime)))
+   {
+     auto* dialog = static_cast<CGUIDialogBusy*>(
+         CServiceBroker::GetGUI()->GetWindowManager().GetWindow(WINDOW_DIALOG_BUSY));
+@@ -86,7 +109,7 @@ bool CGUIDialogBusy::WaitOnEvent(CEvent &event, unsigned int displaytime /* = 10
+         dialog->Open();
+       }
+ 
+-      while (!event.Wait(1ms))
++      while (!WaitUnlocked(event, 1ms))
+       {
+         if (level == dialog->m_waiters)
+           dialog->ProcessRenderLoop(false);
 diff --git a/xbmc/filesystem/CurlFile.cpp b/xbmc/filesystem/CurlFile.cpp
 index c45a280af3..7fb91efc6a 100644
 --- a/xbmc/filesystem/CurlFile.cpp
@@ -6226,6 +7013,107 @@ index 86a69a32b4..316dd6e90d 100644
      } StackPart;
  
    public:
+diff --git a/xbmc/filesystem/ZipManager.cpp b/xbmc/filesystem/ZipManager.cpp
+index 072d7e7650..560cd0101c 100644
+--- a/xbmc/filesystem/ZipManager.cpp
++++ b/xbmc/filesystem/ZipManager.cpp
+@@ -32,11 +32,33 @@ CZipManager::CZipManager() = default;
+ 
+ CZipManager::~CZipManager() = default;
+ 
++std::string CZipManager::GetArchivePath(const CURL& url)
++{
++  /* CreateArchivePath stores the archive path in the hostname.  Depending on
++   * the caller the hostname can arrive URL-encoded (spaces, /), so accept
++   * the raw path first and retry with the decoded form before failing. */
++  const std::string raw = url.GetHostName();
++  if (raw.empty())
++    return raw;
++
++  struct __stat64 statData = {};
++  if (CFile::Stat(raw, &statData) == 0)
++    return raw;
++
++  const std::string decoded = CURL::Decode(raw);
++  if (decoded != raw && CFile::Stat(decoded, &statData) == 0)
++    return decoded;
++
++  return raw;
++}
++
+ bool CZipManager::GetZipList(const CURL& url, std::vector<SZipEntry>& items)
+ {
++  std::lock_guard<std::recursive_mutex> lock(m_mutex);
++
+   struct __stat64 m_StatData = {};
+ 
+-  const std::string strFile = url.GetHostName();
++  const std::string strFile = GetArchivePath(url);
+   if (CFile::Stat(strFile, &m_StatData))
+   {
+     CLog::LogF(LOGERROR, "Failed to stat file {}", url.GetRedacted());
+@@ -276,7 +298,9 @@ bool CZipManager::GetZipList(const CURL& url, std::vector<SZipEntry>& items)
+ 
+ bool CZipManager::GetZipEntry(const CURL& url, SZipEntry& item)
+ {
+-  const std::string& strFile = url.GetHostName();
++  std::lock_guard<std::recursive_mutex> lock(m_mutex);
++
++  const std::string strFile = GetArchivePath(url);
+ 
+   std::map<std::string, std::vector<SZipEntry> >::iterator it = mZipMap.find(strFile);
+   std::vector<SZipEntry> items;
+@@ -303,12 +327,16 @@ bool CZipManager::GetZipEntry(const CURL& url, SZipEntry& item)
+ 
+ bool CZipManager::ExtractArchive(const std::string& strArchive, const std::string& strPath)
+ {
++  std::lock_guard<std::recursive_mutex> lock(m_mutex);
++
+   const CURL pathToUrl(strArchive);
+   return ExtractArchive(pathToUrl, strPath);
+ }
+ 
+ bool CZipManager::ExtractArchive(const CURL& archive, const std::string& strPath)
+ {
++  std::lock_guard<std::recursive_mutex> lock(m_mutex);
++
+   std::vector<SZipEntry> entry;
+   CURL url = URIUtils::CreateArchivePath("zip", archive);
+   GetZipList(url, entry);
+@@ -364,6 +392,8 @@ void CZipManager::readCHeader(const char* buffer, SZipEntry& info)
+ 
+ void CZipManager::release(const std::string& strPath)
+ {
++  std::lock_guard<std::recursive_mutex> lock(m_mutex);
++
+   CURL url(strPath);
+   std::map<std::string, std::vector<SZipEntry> >::iterator it= mZipMap.find(url.GetHostName());
+   if (it != mZipMap.end())
+diff --git a/xbmc/filesystem/ZipManager.h b/xbmc/filesystem/ZipManager.h
+index 955be05c9d..3f0e50b5d9 100644
+--- a/xbmc/filesystem/ZipManager.h
++++ b/xbmc/filesystem/ZipManager.h
+@@ -11,6 +11,7 @@
+ #include <cstdint>
+ #include <cstring>
+ #include <map>
++#include <mutex>
+ #include <string>
+ #include <vector>
+ 
+@@ -80,6 +81,12 @@ public:
+   static void ParseZip64ExtraField(const char* buf, uint16_t length, SZipEntry& info);
+ 
+ private:
++  std::string GetArchivePath(const CURL& url);
++
++  /* The zip cache is process-wide (g_ZipManager) and is touched from the
++   * GUI, add-on installer and Python threads.  Recursive because
++   * GetZipEntry/ExtractArchive call GetZipList on the same thread. */
++  mutable std::recursive_mutex m_mutex;
+   std::map<std::string,std::vector<SZipEntry> > mZipMap;
+   std::map<std::string, int64_t> mZipDate;
+ 
 diff --git a/xbmc/games/addons/GameClient.cpp b/xbmc/games/addons/GameClient.cpp
 index fd007399ef..94d81da769 100644
 --- a/xbmc/games/addons/GameClient.cpp
@@ -6296,8 +7184,40 @@ index 2af478308a..f053bacbff 100644
  };
  
  /*!
+diff --git a/xbmc/guilib/GUIFont.cpp b/xbmc/guilib/GUIFont.cpp
+index 0253b0d5a4..10fd83de08 100644
+--- a/xbmc/guilib/GUIFont.cpp
++++ b/xbmc/guilib/GUIFont.cpp
+@@ -335,6 +335,14 @@ float CGUIFont::GetScaleFactor() const
+   return m_font->GetFontHeight() / m_origHeight;
+ }
+ 
++void CGUIFont::PreloadText(std::span<const character_t> text)
++{
++  if (!m_font)
++    return;
++
++  m_font->PreloadText(text);
++}
++
+ void CGUIFont::Begin()
+ {
+   if (!m_font)
+diff --git a/xbmc/guilib/GUIFont.h b/xbmc/guilib/GUIFont.h
+index d63227c891..2f6746e579 100644
+--- a/xbmc/guilib/GUIFont.h
++++ b/xbmc/guilib/GUIFont.h
+@@ -144,6 +144,8 @@ public:
+     DrawTextInternal(x, y, colors, shadowColor, text, alignment, maxPixelWidth, false);
+   }
+ 
++  void PreloadText(std::span<const character_t> text);
++
+   void DrawScrollingText(float x,
+                          float y,
+                          std::span<const KODI::UTILS::COLOR::Color> colors,
 diff --git a/xbmc/guilib/GUIFontTTF.cpp b/xbmc/guilib/GUIFontTTF.cpp
-index 493e96a5be..f6440ffcad 100644
+index 493e96a5be..d9cff8db32 100644
 --- a/xbmc/guilib/GUIFontTTF.cpp
 +++ b/xbmc/guilib/GUIFontTTF.cpp
 @@ -346,6 +346,17 @@ void CGUIFontTTF::Begin()
@@ -6318,11 +7238,46 @@ index 493e96a5be..f6440ffcad 100644
    }
    // Keep track of the nested begin/end calls.
    m_nestedBeginCount++;
+@@ -913,6 +924,21 @@ std::vector<CGUIFontTTF::Glyph> CGUIFontTTF::GetHarfBuzzShapedGlyphs(
+   return glyphs;
+ }
+ 
++void CGUIFontTTF::PreloadText(std::span<const character_t> text)
++{
++  if (text.empty())
++    return;
++
++  /* Shape and cache every glyph before the caller starts a Begin/End block.
++   * CacheCharacter may grow the atlas; doing it now means the growth is
++   * complete before any vertex of this text is built.  The ellipsis is
++   * requested later by truncated layouts, so cache it too. */
++  const std::vector<Glyph> glyphs = GetHarfBuzzShapedGlyphs(text);
++  for (const Glyph& glyph : glyphs)
++    GetCharacter(text[glyph.m_glyphInfo.cluster], glyph.m_glyphInfo.codepoint);
++  GetCharacter(L'.', 0);
++}
++
+ CGUIFontTTF::Character* CGUIFontTTF::GetCharacter(character_t chr, FT_UInt glyphIndex)
+ {
+   const wchar_t letter = static_cast<wchar_t>(chr & 0xffff);
 diff --git a/xbmc/guilib/GUIFontTTF.h b/xbmc/guilib/GUIFontTTF.h
-index deac790fc5..f68b58b9fe 100644
+index deac790fc5..0a593db141 100644
 --- a/xbmc/guilib/GUIFontTTF.h
 +++ b/xbmc/guilib/GUIFontTTF.h
-@@ -279,6 +279,11 @@ protected:
+@@ -176,6 +176,12 @@ protected:
+ 
+   // Stuff for pre-rendering for speed
+   Character* GetCharacter(character_t letter, FT_UInt glyphIndex);
++
++  /* Cache every glyph of a text run before rendering any of it.  A skin or
++   * language may need to grow the atlas; doing it here means the growth is
++   * complete before the first vertex is built, so no cached UV can refer to
++   * the old texture height. */
++  void PreloadText(std::span<const character_t> text);
+   bool CacheCharacter(FT_UInt glyphIndex, uint32_t style, Character* ch);
+   void RenderCharacter(CGraphicContext& context,
+                        float posX,
+@@ -279,6 +285,11 @@ protected:
  
    CGUIFontCache<CGUIFontCacheStaticPosition, CGUIFontCacheStaticValue> m_staticCache;
    CGUIFontCache<CGUIFontCacheDynamicPosition, CGUIFontCacheDynamicValue> m_dynamicCache;
@@ -6335,24 +7290,206 @@ index deac790fc5..f68b58b9fe 100644
    CRenderSystemBase* m_renderSystem;
  
 diff --git a/xbmc/guilib/GUIFontTTFGLES.cpp b/xbmc/guilib/GUIFontTTFGLES.cpp
-index c61b70e1bb..ea82ff9ad1 100644
+index c61b70e1bb..f1ba99c839 100644
 --- a/xbmc/guilib/GUIFontTTFGLES.cpp
 +++ b/xbmc/guilib/GUIFontTTFGLES.cpp
-@@ -372,6 +372,14 @@ std::unique_ptr<CTexture> CGUIFontTTFGLES::ReallocTexture(unsigned int& newHeigh
-   {
-     m_staticCache.Flush();
-     m_dynamicCache.Flush();
+@@ -339,6 +339,16 @@ void CGUIFontTTFGLES::DestroyVertexBuffer(CVertexBuffer& buffer) const
+ 
+ std::unique_ptr<CTexture> CGUIFontTTFGLES::ReallocTexture(unsigned int& newHeight)
+ {
++#if defined(__ORBIS__)
++  /* Start with a 512-row atlas.  The upstream default is one text line
++   * (64 rows), so normal navigation grows the atlas repeatedly; each grow
++   * changes m_textureScaleY.  A taller initial atlas is a layout-agnostic
++   * optimisation for any skin or language; the V rescale below keeps the
++   * rare remaining growth correct.  Cost: a few hundred KiB of R8 per
++   * font. */
++  if (m_textureHeight == 0 && newHeight < 512)
++    newHeight = 512;
++#endif
+   newHeight = CTexture::PadPow2(newHeight);
+ 
+   std::unique_ptr<CTexture> newTexture =
+@@ -350,10 +360,26 @@ std::unique_ptr<CTexture> CGUIFontTTFGLES::ReallocTexture(unsigned int& newHeigh
+     return nullptr;
+   }
+ 
++  const float oldScaleY = m_textureScaleY;
+   m_textureHeight = newTexture->GetHeight();
+   m_textureScaleY = 1.0f / m_textureHeight;
+   m_textureWidth = newTexture->GetWidth();
+   m_textureScaleX = 1.0f / m_textureWidth;
++  /* The atlas copy keeps every glyph at the same pixel row, so only the
++   * normalized V changes.  Rescale any vertices already built for the
++   * current line; caches are flushed at the next Begin(). */
++  if (oldScaleY > 0.0f && oldScaleY != m_textureScaleY)
++  {
++    const float ratio = oldScaleY / m_textureScaleY;
++    auto rescale = [ratio](std::vector<SVertex>& vertices)
++    {
++      for (SVertex& vertex : vertices)
++        vertex.v *= ratio;
++    };
++    if (m_tempVertices)
++      rescale(*m_tempVertices);
++    rescale(m_vertex);
++  }
+   if (m_textureHeight < newHeight)
+     CLog::LogF(LOGWARNING, "allocated new texture with height of {}, requested {}", m_textureHeight,
+                newHeight);
+@@ -365,13 +391,25 @@ std::unique_ptr<CTexture> CGUIFontTTFGLES::ReallocTexture(unsigned int& newHeigh
+   // their memory is reused by the next text and the GPU draws glyphs from
+   // another label (.notdef boxes, changed characters).  Keep both caches on
+   // PS4 unless the atlas actually shrinks or changes width.
+-  const bool keepCaches =
+-      !m_texture || (newTexture->GetWidth() == m_texture->GetWidth() &&
+-                     newTexture->GetHeight() >= m_texture->GetHeight());
+-  if (!keepCaches)
++  if (!m_texture)
++  {
++    /* First texture for this font: no cached vertex can reference it yet,
++     * so there is nothing to flush on the next Begin(). */
 +    m_cachesNeedFlush = false;
 +  }
-+  else
++  else if (newTexture->GetWidth() == m_texture->GetWidth() &&
++           newTexture->GetHeight() >= m_texture->GetHeight())
 +  {
 +    /* The atlas grew: cached vertices still carry the old V normalization.
 +     * Keep them for this frame (m_vertexTrans may still reference them) and
 +     * flush at the next Begin(), when the previous frame is done. */
 +    m_cachesNeedFlush = true;
++  }
++  else
+   {
+     m_staticCache.Flush();
+     m_dynamicCache.Flush();
++    m_cachesNeedFlush = false;
    }
  #else
    m_staticCache.Flush();
+diff --git a/xbmc/guilib/GUITextLayout.cpp b/xbmc/guilib/GUITextLayout.cpp
+index 48dc120083..982bf4e603 100644
+--- a/xbmc/guilib/GUITextLayout.cpp
++++ b/xbmc/guilib/GUITextLayout.cpp
+@@ -53,6 +53,7 @@ CGUITextLayout::CGUITextLayout(CGUIFont *font, bool wrap, float fHeight, CGUIFon
+ void CGUITextLayout::SetWrap(bool bWrap)
+ {
+   m_wrap = bWrap;
++  m_preloadPending = true;
+ }
+ 
+ void CGUITextLayout::SetFont(CGUIFont* font)
+@@ -64,6 +65,7 @@ void CGUITextLayout::SetFont(CGUIFont* font)
+   // invalidate the cached text so the next Update()/UpdateW() re-lays out using the new font
+   m_lastUtf8Text.clear();
+   m_lastText.clear();
++  m_preloadPending = true;
+ }
+ 
+ void CGUITextLayout::Render(float x,
+@@ -94,6 +96,14 @@ void CGUITextLayout::Render(float x,
+     y -= m_font->GetTextHeight(m_lines.size()) * 0.5f;
+     alignment &= ~XBFONT_CENTER_Y;
+   }
++  /* Cache every line before the first vertex is built: an atlas growth in
++   * a later line must not invalidate the UVs of the earlier ones. */
++  if (m_preloadPending)
++  {
++    for (const auto& string : m_lines)
++      m_font->PreloadText(string.m_text);
++    m_preloadPending = false;
++  }
+   m_font->Begin();
+   for (const auto& string : m_lines)
+   {
+@@ -149,6 +159,12 @@ void CGUITextLayout::RenderScrolling(float x,
+     y -= m_font->GetTextHeight(m_lines.size()) * 0.5f;
+     alignment &= ~XBFONT_CENTER_Y;
+   }
++  if (m_preloadPending)
++  {
++    for (const auto& string : m_lines)
++      m_font->PreloadText(string.m_text);
++    m_preloadPending = false;
++  }
+   m_font->Begin();
+   // NOTE: This workaround is needed as otherwise multi-line text that scrolls
+   //       will scroll in proportion to the number of lines.  Ideally we should
+@@ -182,6 +198,17 @@ void CGUITextLayout::RenderOutline(float x,
+     y -= m_font->GetTextHeight(m_lines.size()) * 0.5f;
+     alignment &= ~XBFONT_CENTER_Y;
+   }
++  if (m_preloadPending)
++  {
++    if (m_borderFont)
++    {
++      for (const auto& string : m_lines)
++        m_borderFont->PreloadText(string.m_text);
++    }
++    for (const auto& string : m_lines)
++      m_font->PreloadText(string.m_text);
++    m_preloadPending = false;
++  }
+   if (m_borderFont)
+   {
+     // adjust so the baselines of the fonts align
+@@ -299,6 +326,7 @@ void CGUITextLayout::UpdateStyled(const vecText& text,
+ 
+   // and cache the width and height for later reading
+   CalcTextExtent();
++  m_preloadPending = true;
+ }
+ 
+ // BidiTransform is used to handle RTL text flipping in the string
+@@ -616,6 +644,7 @@ void CGUITextLayout::ParseText(const std::wstring& text,
+ void CGUITextLayout::SetMaxHeight(float fHeight)
+ {
+   m_maxHeight = fHeight;
++  m_preloadPending = true;
+ }
+ 
+ void CGUITextLayout::WrapText(const vecText &text, float maxWidth)
+@@ -894,4 +923,5 @@ void CGUITextLayout::Reset()
+   m_lastText.clear();
+   m_lastUtf8Text.clear();
+   m_textWidth = m_textHeight = 0;
++  m_preloadPending = true;
+ }
+diff --git a/xbmc/guilib/GUITextLayout.h b/xbmc/guilib/GUITextLayout.h
+index 9046c3c12f..cf897d2bd2 100644
+--- a/xbmc/guilib/GUITextLayout.h
++++ b/xbmc/guilib/GUITextLayout.h
+@@ -160,10 +160,18 @@ protected:
+   std::string GetText() const;
+ 
+   //! \brief Set the monospaced font to use
+-  void SetMonoFont(CGUIFont* font) { m_monoFont = font; }
++  void SetMonoFont(CGUIFont* font)
++  {
++    m_monoFont = font;
++    m_preloadPending = true;
++  }
+ 
+   //! \brief Set whether or not to use the monospace font
+-  void UseMonoFont(bool use) { m_font = use && m_monoFont ? m_monoFont : m_varFont; }
++  void UseMonoFont(bool use)
++  {
++    m_font = use && m_monoFont ? m_monoFont : m_varFont;
++    m_preloadPending = true;
++  }
+ 
+   // our text to render
+   std::vector<KODI::UTILS::COLOR::Color> m_colors;
+@@ -184,6 +192,9 @@ protected:
+   std::string m_lastUtf8Text;
+   std::wstring m_lastText;
+   bool        m_lastUpdateW; ///< true if the last string we updated was the wstring version
++  /* Preload the glyphs once per layout, not on every Render: the first
++   * render of a new text may grow the atlas, later frames are cache hits. */
++  bool m_preloadPending{true};
+   float m_textWidth;
+   float m_textHeight;
+ private:
 diff --git a/xbmc/guilib/Shader.cpp b/xbmc/guilib/Shader.cpp
 index 5697614ed5..504ba0d5af 100644
 --- a/xbmc/guilib/Shader.cpp
@@ -6619,11 +7756,57 @@ index 7310d65d97..e0e849f337 100644
  }
  
  void CTextureBundleXBT::SetThemeBundle(bool themeBundle)
+diff --git a/xbmc/guilib/TextureGL.cpp b/xbmc/guilib/TextureGL.cpp
+index f516e5ed76..a49d85fe20 100644
+--- a/xbmc/guilib/TextureGL.cpp
++++ b/xbmc/guilib/TextureGL.cpp
+@@ -20,6 +20,10 @@
+ #include "utils/MemUtils.h"
+ #include "utils/log.h"
+ 
++#if defined(TARGET_PS4)
++#include "platform/ps4/PS4Perf.h"
++#endif
++
+ #include <memory>
+ 
+ namespace
+@@ -175,6 +179,9 @@ void CGLTexture::LoadToGPU()
+     // nothing to load - probably same image (no change)
+     return;
+   }
++#if defined(TARGET_PS4) && PS4_DIAG
++  PS4PerfScope perfTexture(PS4_PERF_TEXTURE);
++#endif
+   if (m_texture == 0)
+   {
+     // Have OpenGL generate a texture object handle for us
 diff --git a/xbmc/guilib/TextureGLES.cpp b/xbmc/guilib/TextureGLES.cpp
-index fbe950b563..b3cab67d27 100644
+index fbe950b563..2d325cb649 100644
 --- a/xbmc/guilib/TextureGLES.cpp
 +++ b/xbmc/guilib/TextureGLES.cpp
-@@ -350,6 +350,16 @@ void CGLESTexture::BindToUnit(unsigned int unit)
+@@ -21,6 +21,10 @@
+ #include "utils/MemUtils.h"
+ #include "utils/log.h"
+ 
++#if defined(TARGET_PS4)
++#include "platform/ps4/PS4Perf.h"
++#endif
++
+ #include <memory>
+ 
+ namespace
+@@ -212,6 +216,9 @@ void CGLESTexture::LoadToGPU()
+     // nothing to load - probably same image (no change)
+     return;
+   }
++#if defined(TARGET_PS4) && PS4_DIAG
++  PS4PerfScope perfTexture(PS4_PERF_TEXTURE);
++#endif
+   if (m_texture == 0)
+   {
+     // Have OpenGL generate a texture object handle for us
+@@ -350,6 +357,16 @@ void CGLESTexture::BindToUnit(unsigned int unit)
    glBindTexture(GL_TEXTURE_2D, m_texture);
  }
  
@@ -6889,21 +8072,22 @@ index f00f96f3c4..d8186a089c 100644
    friend class CSkinVariable;
  };
 diff --git a/xbmc/interfaces/python/PythonInvoker.cpp b/xbmc/interfaces/python/PythonInvoker.cpp
-index 49a331ed71..47783063ea 100644
+index 49a331ed71..6944e6ae33 100644
 --- a/xbmc/interfaces/python/PythonInvoker.cpp
 +++ b/xbmc/interfaces/python/PythonInvoker.cpp
-@@ -39,6 +39,10 @@
+@@ -39,6 +39,11 @@
  #include "windowing/GraphicContext.h"
  #include "windowing/WinSystem.h"
  
 +#if defined(TARGET_PS4)
++#include "platform/ps4/PS4Perf.h"
 +#include "platform/ps4/PS4Runtime.h"
 +#endif
 +
  // clang-format off
  // This breaks fmt because of SEP define, don't include
  // before anything that includes logging
-@@ -140,6 +144,10 @@ bool CPythonInvoker::execute(const std::string& script, const std::vector<std::s
+@@ -140,6 +145,20 @@ bool CPythonInvoker::execute(const std::string& script, const std::vector<std::s
  
  bool CPythonInvoker::execute(const std::string& script, std::vector<std::wstring>& arguments)
  {
@@ -6911,19 +8095,56 @@ index 49a331ed71..47783063ea 100644
 +  PS4OwnerScope ownerScope(m_addon ? m_addon->ID().c_str() : nullptr);
 +#endif
 +
++  /* CServiceManager can continue when the interpreter failed to initialize;
++   * fail the individual script instead of touching Python state. */
++  if (!Py_IsInitialized())
++  {
++    CLog::Log(LOGERROR, "CPythonInvoker({}): Python interpreter is not initialized; "
++                        "skipping {}",
++              GetId(), script);
++    return false;
++  }
++
    // copy the code/script into a local string buffer
    m_sourceFile = script;
    std::set<std::string> pythonPath;
+@@ -450,6 +469,9 @@ void CPythonInvoker::executeScript(FILE* fp, const std::string& script, PyObject
+     return;
+ 
+   int m_Py_file_input = Py_file_input;
++#if defined(TARGET_PS4) && PS4_DIAG
++  PS4PerfScope perfScript(PS4_PERF_PYTHON);
++#endif
+   PyRun_FileExFlags(fp, script.c_str(), m_Py_file_input, moduleDict, moduleDict, 1, NULL);
+ }
+ 
 diff --git a/xbmc/interfaces/python/XBPython.cpp b/xbmc/interfaces/python/XBPython.cpp
-index 24cd0104ca..29e7d4cbb7 100644
+index 24cd0104ca..ebfae2e728 100644
 --- a/xbmc/interfaces/python/XBPython.cpp
 +++ b/xbmc/interfaces/python/XBPython.cpp
-@@ -29,11 +29,56 @@
+@@ -14,8 +14,11 @@
+ 
+ #include "XBPython.h"
+ 
++#include "FileItem.h"
+ #include "ServiceBroker.h"
+ #include "Util.h"
++#include "filesystem/Directory.h"
++#include "filesystem/File.h"
+ #include "filesystem/SpecialProtocol.h"
+ #include "interfaces/AnnouncementManager.h"
+ #include "interfaces/legacy/AddonUtils.h"
+@@ -29,11 +32,397 @@
  #include "utils/Variant.h"
  #include "utils/log.h"
  
 +#if defined(__ORBIS__)
 +#include "platform/ps4/PS4RamHeap.h"
++#include "platform/ps4/PS4Runtime.h"
++#include <cerrno>
++#include <fcntl.h>
++#include <sys/stat.h>
++#include <unistd.h>
 +#endif
 +
  #ifdef HAS_WEB_INTERFACE
@@ -6932,7 +8153,9 @@ index 24cd0104ca..29e7d4cbb7 100644
  
  #include <algorithm>
 +#include <cstdint>
++#include <cstdio>
 +#include <cstring>
++#include <vector>
 +
 +#if defined(__ORBIS__)
 +namespace
@@ -6970,12 +8193,457 @@ index 24cd0104ca..29e7d4cbb7 100644
 +  PyMem_SetAllocator(PYMEM_DOMAIN_RAW, &allocator);
 +  CLog::Log(LOGINFO, "PS4 python: RAW allocator uses the direct heap");
 +}
++
++bool Ps4FileExists(const std::string& path)
++{
++  struct stat st;
++  return ::stat(path.c_str(), &st) == 0;
++}
++
++bool Ps4FileSize(const std::string& path, long& size)
++{
++  /* stat() in the OpenOrbis v0.5.4 release asset has a 32-bit mode_t, so
++   * st_size lands on the kernel's st_blocks field.  lseek() is exact. */
++  const int fd = ::open(path.c_str(), O_RDONLY);
++  if (fd < 0)
++    return false;
++  const off_t end = ::lseek(fd, 0, SEEK_END);
++  ::close(fd);
++  if (end < 0)
++    return false;
++  size = static_cast<long>(end);
++  return true;
++}
++
++bool Ps4FileReadable(const std::string& path)
++{
++  std::FILE* fp = std::fopen(path.c_str(), "rb");
++  if (fp == nullptr)
++    return false;
++  std::fclose(fp);
++  return true;
++}
++
++bool Ps4MakeDirs(const std::string& path)
++{
++  if (path.empty())
++    return false;
++
++  std::string current;
++  size_t pos = 0;
++  if (path[0] == '/')
++  {
++    current = "/";
++    pos = 1;
++  }
++  while (pos < path.size())
++  {
++    const size_t slash = path.find('/', pos);
++    const size_t end = (slash == std::string::npos) ? path.size() : slash;
++    if (end > pos)
++    {
++      if (!current.empty() && current.back() != '/')
++        current.push_back('/');
++      current.append(path, pos, end - pos);
++      if (::mkdir(current.c_str(), 0777) != 0 && errno != EEXIST)
++        return false;
++      struct stat st;
++      if (::stat(current.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))
++        return false;
++    }
++    if (slash == std::string::npos)
++      break;
++    pos = slash + 1;
++  }
++  return true;
++}
++
++uint16_t Ps4ZipU16(const unsigned char* p)
++{
++  return static_cast<uint16_t>(p[0] | (p[1] << 8));
++}
++
++uint32_t Ps4ZipU32(const unsigned char* p)
++{
++  return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
++         (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
++}
++
++bool Ps4ZipNameIsSafe(const std::string& name)
++{
++  if (name.empty() || name[0] == '/')
++    return false;
++
++  size_t pos = 0;
++  while (pos <= name.size())
++  {
++    const size_t slash = name.find('/', pos);
++    const size_t end = (slash == std::string::npos) ? name.size() : slash;
++    if (end - pos == 2 && name.compare(pos, 2, "..") == 0)
++      return false;
++    if (slash == std::string::npos)
++      break;
++    pos = slash + 1;
++  }
++  return true;
++}
++
++struct Ps4ZipEntry
++{
++  std::string name;
++  uint16_t method = 0;
++  uint32_t compressedSize = 0;
++  uint32_t uncompressedSize = 0;
++  uint32_t localOffset = 0;
++};
++
++/* The stdlib zip is stored (no compression), so a small direct extractor is
++ * enough to materialize the CPython prefix.  zipimport itself is not used:
++ * the PS4 build cannot import encodings from a zip during startup. */
++bool ExtractStoredPythonZip(const std::string& zipPath, const std::string& destDir)
++{
++  std::FILE* fp = std::fopen(zipPath.c_str(), "rb");
++  if (fp == nullptr)
++  {
++    PS4RuntimeBootTrace("py-unzip-fail-open");
++    return false;
++  }
++
++  if (std::fseek(fp, 0, SEEK_END) != 0)
++  {
++    std::fclose(fp);
++    PS4RuntimeBootTrace("py-unzip-fail-seek");
++    return false;
++  }
++  const long fileSize = std::ftell(fp);
++  if (fileSize < 22)
++  {
++    std::fclose(fp);
++    PS4RuntimeBootTrace("py-unzip-fail-size");
++    return false;
++  }
++  const long tailSize = std::min<long>(fileSize, 66560);
++  std::vector<unsigned char> tail(static_cast<size_t>(tailSize));
++  if (std::fseek(fp, fileSize - tailSize, SEEK_SET) != 0 ||
++      std::fread(tail.data(), 1, tail.size(), fp) != tail.size())
++  {
++    std::fclose(fp);
++    PS4RuntimeBootTrace("py-unzip-fail-tail");
++    return false;
++  }
++
++  long eocd = -1;
++  for (long i = tailSize - 22; i >= 0; --i)
++  {
++    if (tail[i] == 0x50 && tail[i + 1] == 0x4b && tail[i + 2] == 0x05 &&
++        tail[i + 3] == 0x06)
++    {
++      eocd = i;
++      break;
++    }
++  }
++  if (eocd < 0)
++  {
++    std::fclose(fp);
++    PS4RuntimeBootTrace("py-unzip-fail-eocd");
++    return false;
++  }
++
++  const uint16_t entries = Ps4ZipU16(&tail[eocd + 10]);
++  const uint32_t cdOffset = Ps4ZipU32(&tail[eocd + 16]);
++  if (entries == 0xFFFF || cdOffset == 0xFFFFFFFF)
++  {
++    std::fclose(fp);
++    PS4RuntimeBootTrace("py-unzip-fail-zip64");
++    return false;
++  }
++
++  std::vector<Ps4ZipEntry> list;
++  list.reserve(entries);
++  if (std::fseek(fp, static_cast<long>(cdOffset), SEEK_SET) != 0)
++  {
++    std::fclose(fp);
++    PS4RuntimeBootTrace("py-unzip-fail-cd");
++    return false;
++  }
++  for (uint16_t i = 0; i < entries; ++i)
++  {
++    unsigned char header[46];
++    if (std::fread(header, 1, sizeof(header), fp) != sizeof(header) ||
++        Ps4ZipU32(header) != 0x02014b50)
++    {
++      std::fclose(fp);
++      PS4RuntimeBootTrace("py-unzip-fail-entry");
++      return false;
++    }
++    Ps4ZipEntry entry;
++    entry.method = Ps4ZipU16(&header[10]);
++    entry.compressedSize = Ps4ZipU32(&header[20]);
++    entry.uncompressedSize = Ps4ZipU32(&header[24]);
++    entry.localOffset = Ps4ZipU32(&header[42]);
++    const uint16_t nameLen = Ps4ZipU16(&header[28]);
++    const uint16_t extraLen = Ps4ZipU16(&header[30]);
++    const uint16_t commentLen = Ps4ZipU16(&header[32]);
++    if (nameLen == 0 || nameLen > 4096)
++    {
++      std::fclose(fp);
++      PS4RuntimeBootTrace("py-unzip-fail-name");
++      return false;
++    }
++    entry.name.resize(nameLen);
++    if (std::fread(&entry.name[0], 1, nameLen, fp) != nameLen ||
++        std::fseek(fp, static_cast<long>(extraLen) + commentLen, SEEK_CUR) != 0)
++    {
++      std::fclose(fp);
++      PS4RuntimeBootTrace("py-unzip-fail-name");
++      return false;
++    }
++    list.push_back(std::move(entry));
++  }
++  std::fclose(fp);
++
++  fp = std::fopen(zipPath.c_str(), "rb");
++  if (fp == nullptr)
++  {
++    PS4RuntimeBootTrace("py-unzip-fail-reopen");
++    return false;
++  }
++
++  size_t written = 0;
++  for (const auto& entry : list)
++  {
++    if (!Ps4ZipNameIsSafe(entry.name))
++    {
++      std::fclose(fp);
++      PS4RuntimeBootTrace("py-unzip-fail-unsafe");
++      return false;
++    }
++    if (entry.method != 0 || entry.compressedSize != entry.uncompressedSize)
++    {
++      std::fclose(fp);
++      PS4RuntimeBootTrace("py-unzip-fail-method");
++      return false;
++    }
++
++    const std::string target = destDir + "/" + entry.name;
++    if (entry.name.back() == '/')
++    {
++      if (!Ps4MakeDirs(target))
++      {
++        std::fclose(fp);
++        PS4RuntimeBootTrace("py-unzip-fail-mkdir");
++        return false;
++      }
++      continue;
++    }
++
++    const size_t slash = target.rfind('/');
++    if (slash == std::string::npos || !Ps4MakeDirs(target.substr(0, slash)))
++    {
++      std::fclose(fp);
++      PS4RuntimeBootTrace("py-unzip-fail-mkdir");
++      return false;
++    }
++
++    unsigned char local[30];
++    if (std::fseek(fp, static_cast<long>(entry.localOffset), SEEK_SET) != 0 ||
++        std::fread(local, 1, sizeof(local), fp) != sizeof(local) ||
++        Ps4ZipU32(local) != 0x04034b50)
++    {
++      std::fclose(fp);
++      PS4RuntimeBootTrace("py-unzip-fail-data");
++      return false;
++    }
++    const long dataOffset = static_cast<long>(entry.localOffset) + 30 +
++                            Ps4ZipU16(&local[26]) + Ps4ZipU16(&local[28]);
++    if (std::fseek(fp, dataOffset, SEEK_SET) != 0)
++    {
++      std::fclose(fp);
++      PS4RuntimeBootTrace("py-unzip-fail-data");
++      return false;
++    }
++
++    std::FILE* out = std::fopen(target.c_str(), "wb");
++    if (out == nullptr)
++    {
++      std::fclose(fp);
++      PS4RuntimeBootTrace("py-unzip-fail-write");
++      return false;
++    }
++    uint32_t remaining = entry.compressedSize;
++    unsigned char buffer[16384];
++    bool ok = true;
++    while (remaining > 0)
++    {
++      const size_t chunk = std::min<size_t>(sizeof(buffer), remaining);
++      if (std::fread(buffer, 1, chunk, fp) != chunk ||
++          std::fwrite(buffer, 1, chunk, out) != chunk)
++      {
++        ok = false;
++        break;
++      }
++      remaining -= static_cast<uint32_t>(chunk);
++    }
++    if (std::fclose(out) != 0)
++      ok = false;
++    if (!ok)
++    {
++      std::fclose(fp);
++      PS4RuntimeBootTrace("py-unzip-fail-write");
++      return false;
++    }
++    ++written;
++  }
++  std::fclose(fp);
++
++  if (!Ps4FileExists(destDir + "/encodings/__init__.py"))
++  {
++    PS4RuntimeBootTrace("py-unzip-fail-verify");
++    return false;
++  }
++
++  char marker[64];
++  std::snprintf(marker, sizeof(marker), "%ld", fileSize);
++  std::FILE* fpMarker = std::fopen((destDir + "/.ps4-python-complete").c_str(), "wb");
++  if (fpMarker != nullptr)
++  {
++    std::fwrite(marker, 1, std::strlen(marker), fpMarker);
++    std::fclose(fpMarker);
++  }
++
++  char line[96];
++  std::snprintf(line, sizeof(line), "py-unzip-files=%zu", written);
++  PS4RuntimeBootTrace(line);
++  return true;
++}
++
++std::string ReadSmallFile(const std::string& path)
++{
++  std::FILE* fp = std::fopen(path.c_str(), "rb");
++  if (fp == nullptr)
++    return {};
++  char buffer[64] = {};
++  const size_t n = std::fread(buffer, 1, sizeof(buffer) - 1, fp);
++  std::fclose(fp);
++  return std::string(buffer, n);
++}
 +} // namespace
 +#endif
  
  XBPython::XBPython()
  {
-@@ -95,9 +140,11 @@ XBPython::XBPython()
+@@ -64,13 +453,108 @@ XBPython::XBPython()
+ #endif
+ 
+ #if defined(__ORBIS__)
++  PS4RuntimeBootTrace("py-enter");
+   // CPython is linked statically.  Its getpath() cannot find a host prefix
+   // inside the PS4 sandbox, so point it at the stdlib shipped in the PKG.
+-  const auto pythonRootPath =
++  std::string pythonRootPath =
+       CSpecialProtocol::TranslatePath("special://xbmc/system/python");
+-  const auto pythonLibPath = pythonRootPath + "/lib/python3.14";
++  std::string pythonLibPath = pythonRootPath + "/lib/python3.14";
++  const std::string stagedRoot =
++      CSpecialProtocol::TranslatePath("special://home/system/python");
++  const std::string stagedLib = stagedRoot + "/lib/python3.14";
++  const std::string stagedEncodings = stagedLib + "/encodings/__init__.py";
++
++  /* zipimport is not usable for the startup stdlib in the PS4 build, so the
++   * runtime materializes the stored zip as a real CPython prefix. */
++  const std::string app0Zip =
++      CSpecialProtocol::TranslatePath("special://xbmc/system/python314.zip");
++  const std::string dataZip = "/data/kodi-ps4/python314.zip";
++  const std::string zipCandidates[] = {dataZip, app0Zip};
++  const std::string markerPath = stagedLib + "/.ps4-python-complete";
++  bool stagedReady = Ps4FileExists(stagedEncodings) && Ps4FileExists(markerPath);
++  if (stagedReady)
++  {
++    const std::string marker = ReadSmallFile(markerPath);
++    bool current = false;
++    for (const auto& zip : zipCandidates)
++    {
++      long size = 0;
++      if (Ps4FileSize(zip, size) && marker == std::to_string(size))
++      {
++        current = true;
++        break;
++      }
++    }
++    if (!current)
++      stagedReady = false;
++  }
++
++  std::string zipPath;
++  if (!stagedReady)
++  {
++    for (const auto& zip : zipCandidates)
++    {
++      long size = 0;
++      if (!Ps4FileExists(zip) || !Ps4FileSize(zip, size))
++        continue;
++      if (zipPath.empty())
++        zipPath = zip;
++      PS4RuntimeBootTrace("py-unzip-begin");
++      std::remove(markerPath.c_str());
++      if (ExtractStoredPythonZip(zip, stagedLib))
++      {
++        PS4RuntimeBootTrace("py-unzip-ok");
++        stagedReady = true;
++        break;
++      }
++      PS4RuntimeBootTrace("py-unzip-fail");
++    }
++  }
++  else if (Ps4FileExists(dataZip))
++  {
++    zipPath = dataZip;
++  }
++  else if (Ps4FileExists(app0Zip))
++  {
++    zipPath = app0Zip;
++  }
++
++  if (stagedReady)
++  {
++    pythonRootPath = stagedRoot;
++    pythonLibPath = stagedLib;
++  }
++  else if (!zipPath.empty())
++  {
++    /* Last resort: import directly from the zip. */
++    XFILE::CDirectory::Create(stagedRoot);
++    PS4RuntimeBootTrace("py-zip-path");
++    pythonRootPath = stagedRoot;
++    pythonLibPath = zipPath;
++  }
+   const auto caBundle =
+       CSpecialProtocol::TranslatePath("special://xbmc/system/certs/cacert.pem");
++  {
++    char line[160];
++    snprintf(line, sizeof(line), "py-home=%s", pythonRootPath.c_str());
++    PS4RuntimeBootTrace(line);
++    snprintf(line, sizeof(line), "py-lib=%s", pythonLibPath.c_str());
++    PS4RuntimeBootTrace(line);
++    PS4RuntimeBootTrace(Ps4FileExists(pythonRootPath) ? "py-home-ok" : "py-home-missing");
++    PS4RuntimeBootTrace(Ps4FileExists(pythonLibPath) ? "py-lib-ok" : "py-lib-missing");
++    const std::string enc = pythonLibPath + "/encodings";
++    PS4RuntimeBootTrace(Ps4FileExists(enc) ? "py-encodings-ok" : "py-encodings-missing");
++    const std::string site = pythonLibPath + "/sitecustomize.py";
++    PS4RuntimeBootTrace(Ps4FileExists(site) ? "py-sitecustomize-ok" : "py-sitecustomize-missing");
++    PS4RuntimeBootTrace(Ps4FileExists("/app0") ? "app0-ok" : "app0-missing");
++    PS4RuntimeBootTrace(Ps4FileExists("/app0/media") ? "app0-media-ok" : "app0-media-missing");
++    PS4RuntimeBootTrace(Ps4FileExists("/app0/media/kodi") ? "app0-kodi-ok" : "app0-kodi-missing");
++    PS4RuntimeBootTrace(Ps4FileExists("/app0/media/kodi/system") ? "app0-system-ok" : "app0-system-missing");
++    PS4RuntimeBootTrace(Ps4FileReadable("/dev/urandom") ? "urandom-ok" : "urandom-missing");
++    PS4RuntimeBootTrace(Ps4FileReadable("/dev/random") ? "devrandom-ok" : "devrandom-missing");
++  }
++  // Diagnostic fallback while the PS4 entropy source is investigated.
++  setenv("PYTHONHASHSEED", "0", 1);
+   setenv("PYTHONHOME", pythonRootPath.c_str(), 1);
+   setenv("PYTHONPATH", pythonLibPath.c_str(), 1);
+   // Python's ssl module uses OpenSSL's default paths, which do not exist in
+@@ -95,9 +579,15 @@ XBPython::XBPython()
    // Orbis libc has partial locale/signal support and the default
    // Py_Initialize() path can fault during pre-configuration.
    /* Python 3.14 uses mimalloc by default; its arena reservations put extra
@@ -6985,22 +8653,76 @@ index 24cd0104ca..29e7d4cbb7 100644
 +   * pressure on the PS4 flexible-memory budget.  Without the direct heap,
 +   * use the libc allocator.  With it, keep pymalloc for small objects and
 +   * give its 1 MB arenas to the direct heap through the RAW allocator. */
-+  const bool directHeap = ps4_heap_enabled();
++  const bool directHeap =
++      ps4_heap_enabled() && access("/data/kodi-ps4/python-libc-malloc", F_OK) != 0;
++  CLog::Log(LOGINFO, "PS4 python: pyc={} raw_allocator={}",
++            getenv("PYTHONDONTWRITEBYTECODE") == nullptr ? "on" : "off",
++            directHeap ? "direct" : "libc");
 +  setenv("PYTHONMALLOC", directHeap ? "pymalloc" : "malloc", 1);
  
    PyPreConfig preConfig;
    PyPreConfig_InitPythonConfig(&preConfig);
-@@ -115,6 +162,9 @@ XBPython::XBPython()
+@@ -111,9 +601,14 @@ XBPython::XBPython()
+              status.err_msg ? status.err_msg : "unknown");
+     CLog::Log(LOGFATAL, "PS4 python: preinit failed: {}",
+               status.err_msg ? status.err_msg : "unknown");
++    PS4RuntimeBootTrace("py-preinit-fail");
+     m_bindingModulesLoaded = false;
+     return;
+   }
++  PS4RuntimeBootTrace("py-preinit-ok");
++
++  if (directHeap)
++    InstallPs4PythonAllocator();
+ 
+   PyConfig config;
+   PyConfig_InitPythonConfig(&config);
+@@ -153,6 +648,28 @@ XBPython::XBPython()
      return;
    }
  
-+  if (directHeap)
-+    InstallPs4PythonAllocator();
++  {
++    wchar_t* widePath = Py_DecodeLocale(pythonLibPath.c_str(), nullptr);
++    if (widePath == nullptr)
++    {
++      PS4RuntimeBootTrace("py-module-path-fail");
++      PyConfig_Clear(&config);
++      m_bindingModulesLoaded = false;
++      return;
++    }
++    status = PyWideStringList_Append(&config.module_search_paths, widePath);
++    PyMem_RawFree(widePath);
++    if (PyStatus_Exception(status))
++    {
++      PS4RuntimeBootTrace("py-module-path-fail");
++      PyConfig_Clear(&config);
++      m_bindingModulesLoaded = false;
++      return;
++    }
++    config.module_search_paths_set = 1;
++    PS4RuntimeBootTrace("py-module-path");
++  }
 +
-   PyConfig config;
-   PyConfig_InitPythonConfig(&config);
-   config.parse_argv = 0;
-@@ -191,6 +241,16 @@ XBPython::XBPython()
+   status = Py_InitializeFromConfig(&config);
+   PyConfig_Clear(&config);
+   if (PyStatus_Exception(status))
+@@ -162,9 +679,15 @@ XBPython::XBPython()
+              status.err_msg ? status.err_msg : "unknown");
+     CLog::Log(LOGFATAL, "PS4 python: init failed: {}",
+               status.err_msg ? status.err_msg : "unknown");
++    {
++      char line[160];
++      snprintf(line, sizeof(line), "py-init-fail:%s", status.err_msg ? status.err_msg : "unknown");
++      PS4RuntimeBootTrace(line);
++    }
+     m_bindingModulesLoaded = false;
+     return;
+   }
++  PS4RuntimeBootTrace("py-init-ok");
+ #else
+   Py_Initialize();
+ #endif
+@@ -191,6 +714,16 @@ XBPython::XBPython()
        Py_DECREF(pyModule);
    }
  
@@ -7219,6 +8941,92 @@ index 7ea4059c6f..e154f8ec95 100644
 +
    return status;
  }
+diff --git a/xbmc/platform/posix/threads/ThreadImplPosix.cpp b/xbmc/platform/posix/threads/ThreadImplPosix.cpp
+index ae5b849f36..ea17ebaf93 100644
+--- a/xbmc/platform/posix/threads/ThreadImplPosix.cpp
++++ b/xbmc/platform/posix/threads/ThreadImplPosix.cpp
+@@ -12,6 +12,17 @@
+ 
+ #include <pthread.h>
+ 
++#if defined(TARGET_PS4)
++#include <orbis/libkernel.h>
++
++#include <cstdlib>
++#include <unistd.h>
++#endif
++
++#if defined(TARGET_PS4)
++extern "C" void PS4ThreadLogName(const char* name);
++#endif
++
+ std::unique_ptr<IThreadImpl> IThreadImpl::CreateThreadImpl(std::thread::native_handle_type handle)
+ {
+   return std::make_unique<CThreadImplPosix>(handle);
+@@ -23,13 +34,51 @@ CThreadImplPosix::CThreadImplPosix(std::thread::native_handle_type handle) : ITh
+ 
+ void CThreadImplPosix::SetThreadInfo(const std::string& name)
+ {
++  m_name = name;
+ #if defined(TARGET_DARWIN)
+   pthread_setname_np(name.c_str());
++#elif defined(TARGET_PS4)
++  /* Diagnostic: record the CThread name next to the wrapper thread id. */
++  PS4ThreadLogName(name.c_str());
+ #endif
+ }
+ 
+ bool CThreadImplPosix::SetPriority(const ThreadPriority& priority)
+ {
++#if defined(TARGET_PS4)
++  if (std::getenv("PS4_NO_THREAD_PRIORITY") != nullptr ||
++      access("/data/kodi-ps4/no-thread-priority", F_OK) == 0)
++    return false;
++
++  /* Orbis: 256 is the highest priority, 767 the lowest, 700 the default.
++   * Audio and the video-sync thread run at 400; background work is pushed
++   * below normal so it cannot delay the GUI or playback. */
++  int nativePriority = 700;
++  switch (priority)
++  {
++    case ThreadPriority::LOWEST:
++    case ThreadPriority::BELOW_NORMAL:
++      nativePriority = 760;
++      break;
++    case ThreadPriority::NORMAL:
++      nativePriority = 700;
++      break;
++    case ThreadPriority::ABOVE_NORMAL:
++    case ThreadPriority::HIGHEST:
++      nativePriority = 400;
++      break;
++    default:
++      return false;
++  }
++
++  const int32_t rc = scePthreadSetprio(m_handle, nativePriority);
++  int actual = -1;
++  (void)scePthreadGetprio(m_handle, &actual);
++  CLog::Log(LOGDEBUG, "[threads] PS4 name='{}' requested={} actual={} rc=0x{:08x}", m_name,
++            nativePriority, actual, rc);
++  return rc == 0;
++#else
+   CLog::Log(LOGDEBUG, "[threads] setting priority is not supported on this platform");
+   return false;
++#endif
+ }
+diff --git a/xbmc/platform/posix/threads/ThreadImplPosix.h b/xbmc/platform/posix/threads/ThreadImplPosix.h
+index 7bba5e141e..8aad486962 100644
+--- a/xbmc/platform/posix/threads/ThreadImplPosix.h
++++ b/xbmc/platform/posix/threads/ThreadImplPosix.h
+@@ -20,4 +20,7 @@ public:
+   void SetThreadInfo(const std::string& name) override;
+ 
+   bool SetPriority(const ThreadPriority& priority) override;
++
++private:
++  std::string m_name;
+ };
 diff --git a/xbmc/platform/ps4/CAESinkPS4.cpp b/xbmc/platform/ps4/CAESinkPS4.cpp
 index e9bc62d934..1a7718e398 100644
 --- a/xbmc/platform/ps4/CAESinkPS4.cpp
@@ -7261,15 +9069,15 @@ index a0ecb3e467..cab8de987b 100644
    std::chrono::duration<double> m_bufferLevel{};
    int64_t m_lastUpdateUs{0};
 diff --git a/xbmc/platform/ps4/CMakeLists.txt b/xbmc/platform/ps4/CMakeLists.txt
-index ae6ef97c8a..6d9b295a58 100644
+index ae6ef97c8a..4ec2ee941d 100644
 --- a/xbmc/platform/ps4/CMakeLists.txt
 +++ b/xbmc/platform/ps4/CMakeLists.txt
-@@ -7,12 +7,20 @@ set(SOURCES ../linux/AppParamParserLinux.cpp
+@@ -7,15 +7,31 @@ set(SOURCES ../linux/AppParamParserLinux.cpp
              ../linux/TimeUtils.cpp
              MemUtils.cpp
              PlatformFreebsd.cpp
 +            PS4AllocTrace.cpp
-+            PS4MemCanary.cpp
++            PS4MemoryPolicy.cpp
              PS4HardwareProfile.cpp
              PS4Launcher.cpp
              PS4DatabaseLocks.cpp
@@ -7278,19 +9086,31 @@ index ae6ef97c8a..6d9b295a58 100644
              PS4Input.cpp
 +            PS4BulkMemory.cpp
 +            PS4RamHeap.cpp
-+            PS4RamProbe.cpp
-+            PS4Perf.cpp
++            PS4Sendfile.cpp
++            PS4KState.cpp
 +            PS4Safety.cpp
 +            PS4Runtime.cpp
++            PS4ModuleFile.cpp
              CPadPS4.cpp
              CAESinkPS4.cpp)
  
-@@ -23,12 +31,21 @@ set(HEADERS ../linux/AppParamParserLinux.cpp
++# Diagnostics/canaries are development-only.  Keeping their translation
++# units out of the release link removes the probe symbols and the __FILE__
++# strings without needing --strip-all, which create-fself cannot consume.
++if(PS4_DIAG)
++  list(APPEND SOURCES PS4MemCanary.cpp PS4RamProbe.cpp PS4Perf.cpp)
++endif()
++
+ set(HEADERS ../linux/AppParamParserLinux.cpp
+             CPUInfoFreebsd.h
+             GPUInfoFreebsd.h
+@@ -23,12 +39,26 @@ set(HEADERS ../linux/AppParamParserLinux.cpp
              ../linux/OptionalsReg.h
              ../linux/TimeUtils.h
              PlatformFreebsd.h
 +            PS4AllocTrace.h
 +            PS4MemCanary.h
++            PS4MemoryPolicy.h
              PS4HardwareProfile.h
              PS4Launcher.h
              PS4DatabaseLocks.h
@@ -7301,9 +9121,13 @@ index ae6ef97c8a..6d9b295a58 100644
 +            PS4BulkMemory.h
 +            PS4RamHeap.h
 +            PS4RamProbe.h
++            PS4SendfilePolicy.h
++            PS4KState.h
 +            PS4Perf.h
 +            PS4Safety.h
 +            PS4Runtime.h
++            PS4ModuleFile.h
++            PS4ThreadBudget.h
              CPadPS4.h
              CAESinkPS4.h)
  
@@ -7411,7 +9235,7 @@ index be332ee13b..61c6552bba 100644
  
  }  // namespace kodi::ps4
 diff --git a/xbmc/platform/ps4/MemUtils.cpp b/xbmc/platform/ps4/MemUtils.cpp
-index 64712cc58d..95990bcc35 100644
+index 64712cc58d..cf6f5cea26 100644
 --- a/xbmc/platform/ps4/MemUtils.cpp
 +++ b/xbmc/platform/ps4/MemUtils.cpp
 @@ -18,12 +18,21 @@
@@ -7451,7 +9275,23 @@ index 64712cc58d..95990bcc35 100644
    void* p = nullptr;
    if (posix_memalign(&p, alignTo, s) != 0)
      return nullptr;
-@@ -177,3 +194,7 @@ void GetMemoryStatus(MemoryStatus* buffer)
+@@ -120,10 +137,11 @@ void GetMemoryStatus(MemoryStatus* buffer)
+                                            &directPhys, &directAvailable);
+ 
+   buffer->totalPhys = totalPhys;
+-  uint64_t available = (flexRc == 0) ? flexibleAvailable : 0;
+-  if (available == 0 && directRc == 0)
+-    available = directAvailable;
+-  buffer->availPhys = std::min(available, totalPhys);
++  /* Kodi's "free memory" is the direct pool: that is where the runtime heap
++   * and CPython allocate.  The flexible pool is libc malloc's and is small;
++   * reporting it here made the GUI show ~258 MB while ~4.4 GB were free. */
++  buffer->availPhys = (directRc == 0) ? std::min(directAvailable, totalPhys)
++                                      : std::min(flexibleAvailable, totalPhys);
+ 
+   static bool logged = false;
+   if (!logged)
+@@ -177,3 +195,7 @@ void GetMemoryStatus(MemoryStatus* buffer)
  
  }
  }
@@ -7581,6 +9421,89 @@ index 0216c3ff1f..a0f38f119f 100644
    bool Initialize(uint32_t sample_rate, uint32_t channels, bool float_format);
    void Submit(const void* pcm, std::size_t bytes);
    void SetVolume(float volume);
+diff --git a/xbmc/platform/ps4/PS4DatabaseLocks.cpp b/xbmc/platform/ps4/PS4DatabaseLocks.cpp
+index e6248b5341..3fad257a4d 100644
+--- a/xbmc/platform/ps4/PS4DatabaseLocks.cpp
++++ b/xbmc/platform/ps4/PS4DatabaseLocks.cpp
+@@ -81,6 +81,67 @@ void CleanDatabaseFolder(const std::string& folder)
+   }
+ }
+ 
++/* Add-ons keep their SQLite files under userdata/addon_data/<addon>/; the
++ * same stale dotfile lock can block any of them on the next start.  Scan a
++ * bounded depth so a lock left by a crashed add-on does not require a
++ * per-add-on exception or a manual delete. */
++void CleanAddonDataFolder(const std::string& folder, int depth)
++{
++  if (depth < 0)
++    return;
++
++  CleanDatabaseFolder(folder);
++
++  DIR* dir = opendir(folder.c_str());
++  if (!dir)
++    return;
++
++  std::vector<std::string> subdirs;
++  while (dirent* entry = readdir(dir))
++  {
++    const std::string name{entry->d_name};
++    if (name == "." || name == "..")
++      continue;
++
++    const std::string path = folder + "/" + name;
++    struct stat st = {};
++    if (stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode))
++      subdirs.push_back(path);
++  }
++  closedir(dir);
++
++  if (depth == 0)
++    return;
++
++  for (const std::string& subdir : subdirs)
++    CleanAddonDataFolder(subdir, depth - 1);
++}
++
++void CleanAddonData(const std::string& userDataFolder)
++{
++  const std::string addonData = userDataFolder + "/addon_data";
++  DIR* dir = opendir(addonData.c_str());
++  if (!dir)
++    return;
++
++  std::vector<std::string> addonFolders;
++  while (dirent* entry = readdir(dir))
++  {
++    const std::string name{entry->d_name};
++    if (name == "." || name == "..")
++      continue;
++
++    const std::string path = addonData + "/" + name;
++    struct stat st = {};
++    if (stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode))
++      addonFolders.push_back(path);
++  }
++  closedir(dir);
++
++  for (const std::string& folder : addonFolders)
++    CleanAddonDataFolder(folder, 2);
++}
++
+ void CleanProfileDatabases(const std::string& userDataFolder)
+ {
+   CleanDatabaseFolder(userDataFolder + "/Database");
+@@ -118,7 +179,9 @@ void RemoveStaleDatabaseLocks(const std::string& userDataFolder)
+   if (userDataFolder.empty())
+     return;
+ 
+-  CleanProfileDatabases(CSpecialProtocol::TranslatePath(userDataFolder));
++  const std::string translated = CSpecialProtocol::TranslatePath(userDataFolder);
++  CleanProfileDatabases(translated);
++  CleanAddonData(translated);
+ }
+ 
+ } // namespace KODI::PLATFORM::PS4
 diff --git a/xbmc/platform/ps4/PS4HardwareProfile.cpp b/xbmc/platform/ps4/PS4HardwareProfile.cpp
 index 9f6cbabacd..a8b158863a 100644
 --- a/xbmc/platform/ps4/PS4HardwareProfile.cpp
@@ -7768,10 +9691,10 @@ index 556e34adda..8e659fbf31 100644
    }
  
 diff --git a/xbmc/platform/ps4/PlatformFreebsd.cpp b/xbmc/platform/ps4/PlatformFreebsd.cpp
-index 333d41d393..014943ae34 100644
+index 333d41d393..0b21b6ab6d 100644
 --- a/xbmc/platform/ps4/PlatformFreebsd.cpp
 +++ b/xbmc/platform/ps4/PlatformFreebsd.cpp
-@@ -14,57 +14,260 @@
+@@ -14,57 +14,263 @@
  #include "utils/log.h"
  
  #include "platform/ps4/OptionalsReg.h"
@@ -7779,6 +9702,7 @@ index 333d41d393..014943ae34 100644
 +#include "platform/ps4/PS4MemCanary.h"
  #include "platform/ps4/PS4HardwareProfile.h"
 +#include "platform/ps4/PS4Runtime.h"
++#include "platform/ps4/PS4ThreadBudget.h"
  #include "utils/MemUtils.h"
  #include "utils/Mime.h"
  #include "windowing/ps4/WinSystemPs4GLES.h"
@@ -7802,6 +9726,8 @@ index 333d41d393..014943ae34 100644
  #include <fcntl.h>
 +#include <sys/mman.h>
  #include <sys/resource.h>
++#include <sys/socket.h>
++#include <sys/utsname.h>
  #include <unistd.h>
  #include <unwind.h>
  
@@ -8015,15 +9941,15 @@ index 333d41d393..014943ae34 100644
    const int32_t netInit = sceNetInit();
    CLog::Log(LOGINFO, "PS4 network: sceNetInit=0x{:08x}", static_cast<uint32_t>(netInit));
 +  NativeLog("PS4HTTPNATIVE netInit=0x%08x", static_cast<uint32_t>(netInit));
- 
--  if (netInit == 0)
++
 +  const int32_t netPool = sceNetPoolCreate("kodiNetPool", kPs4NetPoolSize, 0);
 +  CLog::Log(LOGINFO, "PS4 network: sceNetPoolCreate=0x{:08x}",
 +            static_cast<uint32_t>(netPool));
 +  if (netPool > 0)
 +    g_ps4NetPool = netPool;
 +  NativeLog("PS4HTTPNATIVE netPool=0x%08x", static_cast<uint32_t>(netPool));
-+
+ 
+-  if (netInit == 0)
 +  const uint32_t httpModule =
 +      sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_HTTP);
 +  const uint32_t sslModule =
@@ -8047,7 +9973,7 @@ index 333d41d393..014943ae34 100644
    }
  
    const uint32_t netCtlModule =
-@@ -74,24 +277,267 @@ void InitPS4NetworkStack()
+@@ -74,24 +280,403 @@ void InitPS4NetworkStack()
    const int32_t netCtlInit = sceNetCtlInit();
    CLog::Log(LOGINFO, "PS4 network: sceNetCtlInit=0x{:08x}",
              static_cast<uint32_t>(netCtlInit));
@@ -8109,16 +10035,89 @@ index 333d41d393..014943ae34 100644
 + * need, and frees half of that pool for libc/Python. */
 +constexpr size_t kMaxThreadStackSize = 1024 * 1024;
 +
++#if PS4_DIAG
 +int g_threadFd = -1;
++#endif
 +bool g_threadEnabled = false;
-+unsigned g_threadCount = 0;
 +unsigned g_threadNextId = 1;
++thread_local unsigned g_threadCurrentId = 0;
 +pthread_once_t g_threadOnce = PTHREAD_ONCE_INIT;
 +
 +void ThreadCanaryLog(const char* format, ...);
 +
++ps4thread::Budget& ThreadBudget()
++{
++  /* Function-local static: pthread_create can be called during static
++   * initialisation, before a namespace-scope constructor would have run. */
++  static ps4thread::Budget budget;
++  return budget;
++}
++
++int ClampBudgetValue(long value, int minValue, int maxValue)
++{
++  if (value < minValue)
++    return minValue;
++  if (value > maxValue)
++    return maxValue;
++  return static_cast<int>(value);
++}
++
++int ReadBudgetFile(const char* path, int fallback, int minValue, int maxValue)
++{
++  const int fd = open(path, O_RDONLY);
++  if (fd < 0)
++    return fallback;
++
++  char text[32];
++  const ssize_t length = read(fd, text, sizeof(text) - 1);
++  close(fd);
++  if (length <= 0)
++    return fallback;
++
++  text[length] = '\0';
++  char* end = nullptr;
++  const long parsed = std::strtol(text, &end, 10);
++  if (end == text)
++    return fallback;
++  return ClampBudgetValue(parsed, minValue, maxValue);
++}
++
++int ReadBudgetEnv(const char* name, int fallback, int minValue, int maxValue)
++{
++  const char* value = std::getenv(name);
++  if (value == nullptr || value[0] == '\0')
++    return fallback;
++
++  char* end = nullptr;
++  const long parsed = std::strtol(value, &end, 10);
++  if (end == value)
++    return fallback;
++  return ClampBudgetValue(parsed, minValue, maxValue);
++}
++
++void ThreadBudgetInit()
++{
++  const int maxThreads =
++      ReadBudgetEnv("PS4_THREAD_MAX",
++                    ReadBudgetFile("/data/kodi-ps4/thread-max",
++                                   ps4thread::kDefaultMaxThreads, 0, 4096),
++                    0, 4096);
++  const int maxStackMb =
++      ReadBudgetEnv("PS4_THREAD_STACK_MB",
++                    ReadBudgetFile("/data/kodi-ps4/thread-stack-mb",
++                                   ps4thread::kDefaultMaxStackMb, 0, 4096),
++                    0, 4096);
++  ThreadBudget().SetLimits(static_cast<size_t>(maxThreads),
++                           static_cast<uint64_t>(maxStackMb) * ps4thread::kMegabyte);
++}
++
 +void ThreadCanaryInit()
 +{
++  ThreadBudgetInit();
++#if !PS4_DIAG
++  return;
++#else
++
 +  /* A thread.log from an earlier diagnostic round is enough evidence that the
 +   * console is in diagnostic mode; do not require the operator to recreate
 +   * the canary file after every package install.  Keep one previous session
@@ -8131,12 +10130,21 @@ index 333d41d393..014943ae34 100644
 +  (void)rename("/data/kodi-ps4/thread.log", "/data/kodi-ps4/thread.log.old");
 +  g_threadFd = open("/data/kodi-ps4/thread.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
 +  g_threadEnabled = g_threadFd >= 0;
-+  if (g_threadEnabled)
-+    ThreadCanaryLog("THREAD canary start min_stack=%zu\n", kMinThreadStackSize);
++  if (!g_threadEnabled)
++    return;
++
++  const auto budget = ThreadBudget().Get();
++  ThreadCanaryLog("THREAD canary start image=%p min_stack=%zu budget_threads=%zu "
++                  "budget_stack_mb=%llu\n",
++                  reinterpret_cast<void*>(&ThreadCanaryInit), kMinThreadStackSize,
++                  budget.maxThreads,
++                  static_cast<unsigned long long>(budget.maxStackBytes / ps4thread::kMegabyte));
++#endif
 +}
 +
 +void ThreadCanaryLog(const char* format, ...)
 +{
++#if PS4_DIAG
 +  if (!g_threadEnabled || g_threadFd < 0)
 +    return;
 +  char line[320];
@@ -8157,13 +10165,20 @@ index 333d41d393..014943ae34 100644
 +  if (total >= sizeof(line))
 +    total = sizeof(line) - 1;
 +  (void)write(g_threadFd, line, total);
++#else
++  (void)format;
++#endif
 +}
 +
-+struct ThreadCanaryContext
++struct ThreadStartContext
 +{
 +  void* (*start)(void*);
 +  void* arg;
 +  unsigned id;
++  int owner;
++  uint64_t stackBytes;
++  bool canary;
++  const void* caller;
 +};
 +
 +/* Stack "estaca": the lowest page of every created thread is set PROT_NONE
@@ -8297,19 +10312,66 @@ index 333d41d393..014943ae34 100644
 +                 PROT_READ | PROT_WRITE);
 +}
 +
-+void* ThreadCanaryTrampoline(void* data)
++void* ThreadStartTrampoline(void* data)
 +{
-+  ThreadCanaryContext context = *static_cast<ThreadCanaryContext*>(data);
++  ThreadStartContext context = *static_cast<ThreadStartContext*>(data);
 +  free(data);
++
++  g_threadCurrentId = context.id;
++
++  if (context.canary)
++  {
++    ThreadCanaryLog("THREAD start id=%u tid=%llu owner=%d caller=%p\n", context.id,
++                    static_cast<unsigned long long>(
++                        reinterpret_cast<uintptr_t>(pthread_self())),
++                    context.owner, context.caller);
++  }
++
++  /* Add-on worker threads start with an empty owner stack.  Inherit the
++   * creator's owner so allocations in the worker are still charged to the
++   * add-on quota instead of becoming untracked. */
++  if (context.owner >= 0)
++    PS4RuntimeOwnerPushIndex(context.owner);
++
 +  ThreadStackGuard guard;
-+  ThreadStackGuardArm(&guard, context.id);
++  if (context.canary)
++    ThreadStackGuardArm(&guard, context.id);
++
 +  void* result = context.start(context.arg);
-+  ThreadStackGuardCheck(&guard);
-+  const unsigned count = __atomic_sub_fetch(&g_threadCount, 1, __ATOMIC_RELAXED);
-+  ThreadCanaryLog("THREAD exit id=%u count=%u\n", context.id, count);
++
++  if (context.canary)
++    ThreadStackGuardCheck(&guard);
++
++  if (context.owner >= 0)
++    PS4RuntimeOwnerPop();
++
++  ThreadBudget().Release(context.stackBytes);
++  if (context.canary)
++  {
++    const auto budget = ThreadBudget().Get();
++    ThreadCanaryLog(
++        "THREAD exit id=%u tid=%llu count=%zu bytes=%llu peak=%llu rejected=%llu\n",
++        context.id,
++        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(pthread_self())),
++        budget.live, static_cast<unsigned long long>(budget.stackBytes),
++        static_cast<unsigned long long>(budget.peakStackBytes),
++        static_cast<unsigned long long>(budget.rejected));
++  }
 +  return result;
 +}
 +} // namespace
++
++/* Diagnostic hook for CThreadImplPosix::SetThreadInfo: names are known only
++ * after Kodi starts the thread body, so the wrapper id travels in TLS. */
++extern "C" void PS4ThreadLogName(const char* name)
++{
++  if (!g_threadEnabled || name == nullptr)
++    return;
++  ThreadCanaryLog("THREAD name id=%u tid=%llu name=%s\n", g_threadCurrentId,
++                  static_cast<unsigned long long>(
++                      reinterpret_cast<uintptr_t>(pthread_self())),
++                  name);
++}
 +
  extern "C" int __wrap_pthread_create(pthread_t* thread, const pthread_attr_t* attr,
                                       void* (*start)(void*), void* arg)
@@ -8319,7 +10381,7 @@ index 333d41d393..014943ae34 100644
  
    pthread_attr_t tuned;
    bool destroy = false;
-@@ -104,11 +550,54 @@ extern "C" int __wrap_pthread_create(pthread_t* thread, const pthread_attr_t* at
+@@ -104,11 +689,90 @@ extern "C" int __wrap_pthread_create(pthread_t* thread, const pthread_attr_t* at
      destroy = true;
    }
  
@@ -8343,26 +10405,62 @@ index 333d41d393..014943ae34 100644
 +      stackSize = kMaxThreadStackSize;
 +    }
 +  }
++
++  pthread_once(&g_threadOnce, ThreadCanaryInit);
++  const int owner = PS4RuntimeOwnerCurrent();
++  const uint64_t stackBytes = customStack ? static_cast<uint64_t>(attrSize)
++                                          : static_cast<uint64_t>(stackSize);
++  ThreadStartContext* context =
++      static_cast<ThreadStartContext*>(malloc(sizeof(ThreadStartContext)));
++  if (context)
++  {
++    context->start = start;
++    context->arg = arg;
++    context->id = __atomic_add_fetch(&g_threadNextId, 1, __ATOMIC_RELAXED);
++    context->owner = owner;
++    context->stackBytes = stackBytes;
++    context->canary = g_threadEnabled;
++    context->caller = __builtin_return_address(0);
++
++    if (!ThreadBudget().Reserve(stackBytes))
++    {
++      if (g_threadEnabled)
++      {
++        const auto budget = ThreadBudget().Get();
++        ThreadCanaryLog("THREAD budget reject stack=%llu owner=%d live=%zu bytes=%llu "
++                        "max_threads=%zu max_stack_mb=%llu rejected=%llu\n",
++                        static_cast<unsigned long long>(stackBytes), owner, budget.live,
++                        static_cast<unsigned long long>(budget.stackBytes), budget.maxThreads,
++                        static_cast<unsigned long long>(budget.maxStackBytes /
++                                                        ps4thread::kMegabyte),
++                        static_cast<unsigned long long>(budget.rejected));
++      }
++      free(context);
++      context = nullptr;
++      if (destroy)
++        pthread_attr_destroy(&tuned);
++      return EAGAIN;
++    }
++
++    if (g_threadEnabled)
++    {
++      const auto budget = ThreadBudget().Get();
++      ThreadCanaryLog("THREAD create id=%u stack=%llu attr=%zu custom=%d owner=%d "
++                      "count=%zu bytes=%llu peak=%llu\n",
++                      context->id, static_cast<unsigned long long>(stackBytes), attrSize,
++                      customStack ? 1 : 0, owner, budget.live,
++                      static_cast<unsigned long long>(budget.stackBytes),
++                      static_cast<unsigned long long>(budget.peakStackBytes));
++    }
++    start = ThreadStartTrampoline;
++    arg = context;
++  }
++  else if (g_threadEnabled)
++  {
++    ThreadCanaryLog("THREAD context alloc failed owner=%d\n", owner);
++  }
  
 -  const int result = __real_pthread_create(thread, &tuned, start, arg);
-+  pthread_once(&g_threadOnce, ThreadCanaryInit);
-+  ThreadCanaryContext* context = nullptr;
-+  if (g_threadEnabled)
-+  {
-+    context = static_cast<ThreadCanaryContext*>(malloc(sizeof(ThreadCanaryContext)));
-+    if (context)
-+    {
-+      context->start = start;
-+      context->arg = arg;
-+      context->id = __atomic_add_fetch(&g_threadNextId, 1, __ATOMIC_RELAXED);
-+      const unsigned count = __atomic_add_fetch(&g_threadCount, 1, __ATOMIC_RELAXED);
-+      ThreadCanaryLog("THREAD create id=%u stack=%zu attr=%zu custom=%d count=%u\n",
-+                      context->id, stackSize, attrSize, customStack ? 1 : 0, count);
-+      start = ThreadCanaryTrampoline;
-+      arg = context;
-+    }
-+  }
-+
 +  int result = __real_pthread_create(thread, &tuned, start, arg);
 +  if ((result == EAGAIN || result == ENOMEM) && PS4MemoryReserveRelease())
 +  {
@@ -8371,13 +10469,13 @@ index 333d41d393..014943ae34 100644
 +  }
 +  if (result != 0 && context)
 +  {
++    ThreadBudget().Release(context->stackBytes);
 +    free(context);
-+    __atomic_sub_fetch(&g_threadCount, 1, __ATOMIC_RELAXED);
 +  }
    if (destroy)
      pthread_attr_destroy(&tuned);
    return result;
-@@ -119,6 +608,557 @@ void WriteStartupTrace(const char*)
+@@ -119,13 +783,583 @@ void WriteStartupTrace(const char*)
  {
  }
  
@@ -8934,8 +11032,13 @@ index 333d41d393..014943ae34 100644
 +
  void PreparePS4Environment()
  {
++  /* OpenOrbis' MSG_NOSIGNAL carries Linux's value and becomes FreeBSD's
++   * MSG_NBIO, so a peer that closes the socket would raise SIGPIPE.  Ignore
++   * it process-wide; the send/recv wrappers translate the remaining flags. */
++  signal(SIGPIPE, SIG_IGN);
++
    // The PS4 does not set HOME, the Kodi profile is kept next to the
-@@ -126,6 +1166,18 @@ void PreparePS4Environment()
+   // application data.
    if (!getenv("HOME"))
      setenv("HOME", "/data/kodi-ps4", 1);
  
@@ -8945,16 +11048,18 @@ index 333d41d393..014943ae34 100644
 +  if (!getenv("PYTHONUTF8"))
 +    setenv("PYTHONUTF8", "1", 1);
 +
-+  /* CPython's .pyc writer corrupts the Orbis heap in the marshal/free path.
-+   * Disable bytecode caching; add-ons recompile from source.  Temporary
-+   * workaround until the .pyc path is fixed. */
-+  if (!getenv("PYTHONDONTWRITEBYTECODE"))
++  /* Bytecode caching is enabled by default: the current build writes .pyc
++   * without the old marshal/free corruption.  /data/kodi-ps4/python-no-pyc
++   * or PS4_NO_PYC restores the workaround without a rebuild. */
++  const bool noPyc =
++      getenv("PS4_NO_PYC") != nullptr || access("/data/kodi-ps4/python-no-pyc", F_OK) == 0;
++  if (noPyc && !getenv("PYTHONDONTWRITEBYTECODE"))
 +    setenv("PYTHONDONTWRITEBYTECODE", "1", 1);
 +
    // The resources of the application (skins, system files) are shipped in
    // the package and mounted read only.  Kodi looks for them before the
    // platform is initialised, so the variable has to be set from main().
-@@ -142,6 +1194,11 @@ void PreparePS4Environment()
+@@ -142,6 +1376,11 @@ void PreparePS4Environment()
    }
  }
  
@@ -8966,7 +11071,7 @@ index 333d41d393..014943ae34 100644
  CPlatform* CPlatform::CreateInstance()
  {
    return new CPlatformPs4();
-@@ -149,20 +1206,32 @@ CPlatform* CPlatform::CreateInstance()
+@@ -149,20 +1388,32 @@ CPlatform* CPlatform::CreateInstance()
  
  bool CPlatformPs4::InitStageOne()
  {
@@ -8999,6 +11104,199 @@ index 333d41d393..014943ae34 100644
  
    setenv("OS", "Linux", true); // for python scripts that check the OS
  
+@@ -219,3 +1470,192 @@ bool CPlatformPs4::InitStageOne()
+ 
+   return true;
+ }
++
++#if defined(__ORBIS__)
++/* OpenOrbis' <sys/socket.h> uses Linux's MSG_* values while the PS4 kernel
++ * is FreeBSD 9.  Static libraries already built against those headers (curl,
++ * FFmpeg, ...) pass the Linux bits straight to the kernel: MSG_NOSIGNAL
++ * (0x4000) becomes MSG_NBIO, MSG_DONTWAIT (0x40) becomes MSG_WAITALL, and so
++ * on.  Translate at the link boundary so the runtime remains agnostic to the
++ * caller.  The header is left untouched; code that includes a corrected
++ * header would not be translated twice because this runtime-owned build does
++ * not install one. */
++namespace
++{
++constexpr int kLinuxMsgEor = 0x0080;
++constexpr int kLinuxMsgTrunc = 0x0020;
++constexpr int kLinuxMsgCtrunc = 0x0008;
++constexpr int kLinuxMsgWaitAll = 0x0100;
++constexpr int kLinuxMsgDontWait = 0x0040;
++constexpr int kLinuxMsgNoSignal = 0x4000;
++constexpr int kLinuxMsgMore = 0x8000; /* unsupported by FreeBSD 9 */
++constexpr int kLinuxMsgCmsgCloexec = 0x40000000; /* unsupported by FreeBSD 9 */
++
++constexpr int kBsdMsgEor = 0x0008;
++constexpr int kBsdMsgTrunc = 0x0010;
++constexpr int kBsdMsgCtrunc = 0x0020;
++constexpr int kBsdMsgWaitAll = 0x0040;
++constexpr int kBsdMsgDontWait = 0x0080;
++constexpr int kBsdMsgNoSignal = 0x20000;
++
++int ToBsdMsgFlags(int flags)
++{
++  int out = flags & ~(kLinuxMsgMore | kLinuxMsgCmsgCloexec);
++  auto move = [&](int from, int to)
++  {
++    if (flags & from)
++    {
++      out &= ~from;
++      out |= to;
++    }
++  };
++  move(kLinuxMsgEor, kBsdMsgEor);
++  move(kLinuxMsgTrunc, kBsdMsgTrunc);
++  move(kLinuxMsgCtrunc, kBsdMsgCtrunc);
++  move(kLinuxMsgWaitAll, kBsdMsgWaitAll);
++  move(kLinuxMsgDontWait, kBsdMsgDontWait);
++  move(kLinuxMsgNoSignal, kBsdMsgNoSignal);
++  return out;
++}
++
++int ToLinuxMsgFlags(int flags)
++{
++  int out = flags;
++  auto move = [&](int from, int to)
++  {
++    if (flags & from)
++    {
++      out &= ~from;
++      out |= to;
++    }
++  };
++  move(kBsdMsgEor, kLinuxMsgEor);
++  move(kBsdMsgTrunc, kLinuxMsgTrunc);
++  move(kBsdMsgCtrunc, kLinuxMsgCtrunc);
++  move(kBsdMsgWaitAll, kLinuxMsgWaitAll);
++  move(kBsdMsgDontWait, kLinuxMsgDontWait);
++  move(kBsdMsgNoSignal, kLinuxMsgNoSignal);
++  return out;
++}
++} // namespace
++
++extern "C" ssize_t __real_send(int fd, const void* buf, size_t len, int flags);
++extern "C" ssize_t __real_recv(int fd, void* buf, size_t len, int flags);
++extern "C" ssize_t __real_sendto(int fd,
++                                 const void* buf,
++                                 size_t len,
++                                 int flags,
++                                 const struct sockaddr* addr,
++                                 socklen_t addrlen);
++extern "C" ssize_t __real_recvfrom(int fd,
++                                   void* buf,
++                                   size_t len,
++                                   int flags,
++                                   struct sockaddr* addr,
++                                   socklen_t* addrlen);
++extern "C" ssize_t __real_sendmsg(int fd, const struct msghdr* msg, int flags);
++extern "C" ssize_t __real_recvmsg(int fd, struct msghdr* msg, int flags);
++
++extern "C" ssize_t __wrap_send(int fd, const void* buf, size_t len, int flags)
++{
++  return __real_send(fd, buf, len, ToBsdMsgFlags(flags));
++}
++
++extern "C" ssize_t __wrap_recv(int fd, void* buf, size_t len, int flags)
++{
++  return __real_recv(fd, buf, len, ToBsdMsgFlags(flags));
++}
++
++extern "C" ssize_t __wrap_sendto(int fd,
++                                 const void* buf,
++                                 size_t len,
++                                 int flags,
++                                 const struct sockaddr* addr,
++                                 socklen_t addrlen)
++{
++  return __real_sendto(fd, buf, len, ToBsdMsgFlags(flags), addr, addrlen);
++}
++
++extern "C" ssize_t __wrap_recvfrom(int fd,
++                                   void* buf,
++                                   size_t len,
++                                   int flags,
++                                   struct sockaddr* addr,
++                                   socklen_t* addrlen)
++{
++  return __real_recvfrom(fd, buf, len, ToBsdMsgFlags(flags), addr, addrlen);
++}
++
++extern "C" ssize_t __wrap_sendmsg(int fd, const struct msghdr* msg, int flags)
++{
++  return __real_sendmsg(fd, msg, ToBsdMsgFlags(flags));
++}
++
++extern "C" ssize_t __wrap_recvmsg(int fd, struct msghdr* msg, int flags)
++{
++  const ssize_t result = __real_recvmsg(fd, msg, ToBsdMsgFlags(flags));
++  if (msg)
++    msg->msg_flags = ToLinuxMsgFlags(msg->msg_flags);
++  return result;
++}
++
++
++extern "C" int __real_clock_nanosleep(clockid_t id,
++                                      int flags,
++                                      const struct timespec* req,
++                                      struct timespec* rem);
++
++/* OpenOrbis' clock_nanosleep ignores clockid/flags and passes an absolute
++ * deadline to _nanosleep as if it were relative.  CPython computes an
++ * absolute CLOCK_MONOTONIC deadline for time.sleep(), so the kernel would
++ * sleep for "uptime + timeout" instead of "timeout".  Convert absolute
++ * monotonic deadlines to the equivalent relative duration first. */
++extern "C" int __wrap_clock_nanosleep(clockid_t id,
++                                      int flags,
++                                      const struct timespec* req,
++                                      struct timespec* rem)
++{
++  if (id != CLOCK_MONOTONIC || (flags & TIMER_ABSTIME) == 0 || req == nullptr)
++    return __real_clock_nanosleep(id, flags, req, rem);
++
++  struct timespec now = {};
++  if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
++    return errno;
++
++  int64_t seconds = static_cast<int64_t>(req->tv_sec) - now.tv_sec;
++  int64_t nanos = static_cast<int64_t>(req->tv_nsec) - now.tv_nsec;
++  if (nanos < 0)
++  {
++    --seconds;
++    nanos += 1000000000LL;
++  }
++  if (seconds < 0 || (seconds == 0 && nanos <= 0))
++    return 0;
++
++  struct timespec relative = {static_cast<time_t>(seconds), static_cast<long>(nanos)};
++  if (nanosleep(&relative, rem) == 0)
++    return 0;
++  return errno;
++}
++
++extern "C" int __real_uname(struct utsname* name);
++
++/* OpenOrbis' uname() is an ENOSYS stub.  Kodi's SystemInfo uses it for the
++ * kernel bitness/CPU family (and curl for its user agent); answer as the
++ * FreeBSD 9 kernel the PS4 actually runs. */
++extern "C" int __wrap_uname(struct utsname* name)
++{
++  if (!name)
++  {
++    errno = EFAULT;
++    return -1;
++  }
++  std::memset(name, 0, sizeof(*name));
++  std::strncpy(name->sysname, "FreeBSD", sizeof(name->sysname) - 1);
++  std::strncpy(name->nodename, "ps4", sizeof(name->nodename) - 1);
++  std::strncpy(name->release, "9.0-RELEASE", sizeof(name->release) - 1);
++  std::strncpy(name->version, "PlayStation 4", sizeof(name->version) - 1);
++  std::strncpy(name->machine, "amd64", sizeof(name->machine) - 1);
++  return 0;
++}
++#endif // defined(__ORBIS__)
 diff --git a/xbmc/platform/ps4/PlatformFreebsd.h b/xbmc/platform/ps4/PlatformFreebsd.h
 index fc4f361a0a..0f03dbb421 100644
 --- a/xbmc/platform/ps4/PlatformFreebsd.h
@@ -9117,8 +11415,80 @@ index bb546e5835..1c96a94b5e 100644
          return true;
        },
        CJob::PRIORITY_DEDICATED);
+diff --git a/xbmc/pvr/addons/PVRClient.cpp b/xbmc/pvr/addons/PVRClient.cpp
+index 23c5d3e6b0..be58e7c326 100644
+--- a/xbmc/pvr/addons/PVRClient.cpp
++++ b/xbmc/pvr/addons/PVRClient.cpp
+@@ -482,6 +482,7 @@ void CPVRClient::ResetProperties()
+   m_bBlockAddonCalls = false;
+   m_iAddonCalls = 0;
+   m_allAddonCallsFinished.Set();
++  m_connectionAttemptFinished.Set();
+   m_connectionState = PVR_CONNECTION_STATE_UNKNOWN;
+   m_prevConnectionState = PVR_CONNECTION_STATE_UNKNOWN;
+   m_ignoreClient = false;
+@@ -569,6 +570,22 @@ void CPVRClient::Destroy()
+   m_bBlockAddonCalls = true;
+   m_allAddonCallsFinished.Wait();
+ 
++  /* The add-on connection state callback is invoked by the add-on's own
++   * connection thread, after it finished the startup work and started its
++   * update thread.  Destroying the add-on instance while that work is still
++   * in flight makes the add-on destructor miss its own update thread, which
++   * then keeps running on freed memory.  Wait for the attempt to settle
++   * (bounded, the add-on may never report a usable state). */
++  if (GetConnectionState() == PVR_CONNECTION_STATE_CONNECTING)
++  {
++    CLog::Log(LOGINFO,
++              "{}: Waiting for the add-on connection attempt before destroying instance {}",
++              __FUNCTION__, GetID());
++    if (!m_connectionAttemptFinished.Wait(std::chrono::seconds(60)))
++      CLog::Log(LOGWARNING, "{}: Timeout waiting for the connection attempt of instance {}",
++                __FUNCTION__, GetID());
++  }
++
+   DestroyInstance();
+ 
+   CLog::LogFC(LOGDEBUG, LOGPVR, "Destroyed PVR add-on instance {}", GetID());
+@@ -624,6 +641,9 @@ void CPVRClient::SetConnectionState(PVR_CONNECTION_STATE state)
+ 
+   std::unique_lock lock(m_critSection);
+ 
++  if (state == PVR_CONNECTION_STATE_CONNECTING)
++    m_connectionAttemptFinished.Reset();
++
+   m_prevConnectionState = m_connectionState;
+   m_connectionState = state;
+ 
+@@ -2540,6 +2560,14 @@ void CPVRClient::cb_connection_state_change(void* kodiInstance,
+                         CServiceBroker::GetPVRManager().ConnectionStateChange(
+                             client, std::string(strConnectionString), newState, msg);
+                       });
++
++  /* Signal the end of a pending connection attempt to a possibly waiting
++   * CPVRClient::Destroy, even when add-on callbacks are currently blocked. */
++  if (auto* client = static_cast<CPVRClient*>(kodiInstance);
++      client && newState != PVR_CONNECTION_STATE_CONNECTING)
++  {
++    client->m_connectionAttemptFinished.Set();
++  }
+ }
+ 
+ void CPVRClient::cb_epg_event_state_change(void* kodiInstance,
+diff --git a/xbmc/pvr/addons/PVRClient.h b/xbmc/pvr/addons/PVRClient.h
+index e6da8ccd7b..2f7cfb1eb9 100644
+--- a/xbmc/pvr/addons/PVRClient.h
++++ b/xbmc/pvr/addons/PVRClient.h
+@@ -1145,6 +1145,7 @@ private:
+   std::atomic<bool> m_bBlockAddonCalls; /*!< true if no add-on API calls are allowed */
+   mutable std::atomic<int> m_iAddonCalls; /*!< number of in-progress addon calls */
+   mutable CEvent m_allAddonCallsFinished; /*!< fires after last in-progress addon call finished */
++  CEvent m_connectionAttemptFinished; /*!< fires after an in-progress addon connection attempt finished */
+   PVR_CONNECTION_STATE m_connectionState; /*!< the backend connection state */
+   PVR_CONNECTION_STATE m_prevConnectionState; /*!< the previous backend connection state */
+   bool
 diff --git a/xbmc/pvr/addons/PVRClients.cpp b/xbmc/pvr/addons/PVRClients.cpp
-index 3fab6f1a56..6373e5fed6 100644
+index 3fab6f1a56..54fbe9c2de 100644
 --- a/xbmc/pvr/addons/PVRClients.cpp
 +++ b/xbmc/pvr/addons/PVRClients.cpp
 @@ -26,6 +26,9 @@
@@ -9131,7 +11501,21 @@ index 3fab6f1a56..6373e5fed6 100644
  
  #include <algorithm>
  #include <functional>
-@@ -237,7 +240,13 @@ void CPVRClients::UpdateClients(const std::string& changedAddonId /* = "" */)
+@@ -121,6 +124,13 @@ CPVRClients::UpdateClientAction CPVRClients::GetUpdateClientAction(
+ {
+   using enum UpdateClientAction;
+ 
++  // A client can be known before it is ready (ReadyToUse=false): the add-on
++  // created its instance but property negotiation failed.  A later disable
++  // must still destroy it; otherwise the instance and the module stay alive
++  // until shutdown and a re-enable hits a duplicate instance handler.
++  if (!instanceEnabled && IsKnownClient(clientId))
++    return DESTROY;
++
+   if (instanceEnabled && (!IsKnownClient(clientId) || !IsCreatedClient(clientId)))
+   {
+     const bool isKnownClient{IsKnownClient(clientId)};
+@@ -237,7 +247,13 @@ void CPVRClients::UpdateClients(const std::string& changedAddonId /* = "" */)
                                        clientsToCreate.size() + clientsToReCreate.size());
        i++;
  
@@ -9145,7 +11529,7 @@ index 3fab6f1a56..6373e5fed6 100644
  
        if (status == ADDON_STATUS_PERMANENT_FAILURE)
        {
-@@ -280,6 +289,9 @@ void CPVRClients::UpdateClients(const std::string& changedAddonId /* = "" */)
+@@ -280,6 +296,9 @@ void CPVRClients::UpdateClients(const std::string& changedAddonId /* = "" */)
        }
      }
  
@@ -9262,7 +11646,7 @@ index 075fe1a1ca..f7b5d47656 100644
  
  bool CPVREpgContainer::PersistAll(unsigned int iMaxTimeslice) const
 diff --git a/xbmc/pvr/guilib/guiinfo/PVRGUIInfo.cpp b/xbmc/pvr/guilib/guiinfo/PVRGUIInfo.cpp
-index 7a9c511147..64628ecba7 100644
+index 7a9c511147..53ed935a38 100644
 --- a/xbmc/pvr/guilib/guiinfo/PVRGUIInfo.cpp
 +++ b/xbmc/pvr/guilib/guiinfo/PVRGUIInfo.cpp
 @@ -38,6 +38,8 @@
@@ -9274,7 +11658,23 @@ index 7a9c511147..64628ecba7 100644
  #include "pvr/timers/PVRTimerInfoTag.h"
  #include "pvr/timers/PVRTimers.h"
  #include "resources/LocalizeStrings.h"
-@@ -2262,10 +2264,14 @@ void CPVRGUIInfo::UpdateBackendCache()
+@@ -310,8 +312,13 @@ void CPVRGUIInfo::UpdateMisc()
+   const bool bIsPlayingRecording = bStarted && state->IsPlayingRecording();
+   const bool bIsPlayingEpgTag = bStarted && state->IsPlayingEpgTag();
+   const bool bIsPlayingEncryptedStream = bStarted && state->IsPlayingEncryptedChannel();
+-  const bool bHasTVChannels = bStarted && mgr.ChannelGroups()->GetGroupAllTV()->HasChannels();
+-  const bool bHasRadioChannels = bStarted && mgr.ChannelGroups()->GetGroupAllRadio()->HasChannels();
++  /* A slow PVR client can leave the manager STARTED before its all-channel
++   * groups are loaded.  GetGroupAll*() is null then; do not dereference it.
++   * This is a crash guard only; normal startup loads the groups first. */
++  const auto groupAllTV = mgr.ChannelGroups()->GetGroupAllTV();
++  const auto groupAllRadio = mgr.ChannelGroups()->GetGroupAllRadio();
++  const bool bHasTVChannels = bStarted && groupAllTV && groupAllTV->HasChannels();
++  const bool bHasRadioChannels = bStarted && groupAllRadio && groupAllRadio->HasChannels();
+   const bool bCanRecordPlayingChannel = bStarted && state->CanRecordOnPlayingChannel();
+   const bool bIsRecordingPlayingChannel = bStarted && state->IsRecordingOnPlayingChannel();
+   const bool bIsPlayingActiveRecording = bStarted && state->IsPlayingActiveRecording();
+@@ -2262,10 +2269,14 @@ void CPVRGUIInfo::UpdateBackendCache()
    m_iBackendDiskTotal = 0;
    m_iBackendDiskUsed = 0;
  

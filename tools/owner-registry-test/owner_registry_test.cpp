@@ -141,7 +141,7 @@ void LimitsTest() {
       {"pvr.soft_mb", 80},
       {"pvr.hard_mb", 128},
       {"pvr.iptvsimple.soft_mb", 100},
-      {"game.hard_mb", 256},
+      {"test.hard_mb", 256},
   };
 
   uint64_t soft = 0;
@@ -163,7 +163,7 @@ void LimitsTest() {
   assert(hard == 64 * kMb);
 
   // Prefix hard, default soft: the two fields are independent.
-  ps4owner::ResolveOwnerLimits("game.libretro", entries, &soft, &hard);
+  ps4owner::ResolveOwnerLimits("test.addon", entries, &soft, &hard);
   assert(soft == 32 * kMb);
   assert(hard == 256 * kMb);
 

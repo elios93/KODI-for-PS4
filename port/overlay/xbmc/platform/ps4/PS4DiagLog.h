@@ -36,10 +36,16 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#ifndef PS4_DIAG
+#define PS4_DIAG 1
+#endif
+
 /* Implemented by PS4RamHeap.cpp; weak so the header also links in builds
  * without the diagnostic heap. */
 extern "C" void ps4_ram_log_stats(const char* reason) __attribute__((weak));
 extern "C" void ps4_ram_log_tags(const char* reason) __attribute__((weak));
+
+#if PS4_DIAG
 
 namespace ps4diag
 {
@@ -344,3 +350,55 @@ inline void PollCommands()
 }
 
 } // namespace ps4diag
+
+#else // PS4_DIAG
+
+/* Release build: keep the same call sites and the clock helpers used by
+ * runtime code, but compile out every file, ring and command channel. */
+namespace ps4diag
+{
+inline constexpr int kRingBytes = 0;
+inline constexpr int kLineBytes = 0;
+
+inline uint64_t WallMs()
+{
+  struct timespec ts = {};
+  if (clock_gettime(CLOCK_REALTIME, &ts) != 0)
+    return 0;
+  return static_cast<uint64_t>(ts.tv_sec) * 1000ULL +
+         static_cast<uint64_t>(ts.tv_nsec) / 1000000ULL;
+}
+
+inline uint64_t UpMs()
+{
+  struct timespec ts = {};
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+    return 0;
+  return static_cast<uint64_t>(ts.tv_sec) * 1000ULL +
+         static_cast<uint64_t>(ts.tv_nsec) / 1000000ULL;
+}
+
+inline uint64_t ThreadId()
+{
+#if defined(__x86_64__) || defined(__i386__)
+  return reinterpret_cast<uintptr_t>(__builtin_thread_pointer());
+#else
+  return static_cast<uint64_t>(getpid());
+#endif
+}
+
+inline int Level()
+{
+  return 0;
+}
+
+inline void Init() {}
+inline void Line(const char*, const char*, ...) {}
+inline void LineRing(const char*, const char*, ...) {}
+inline void WriteOut(const char*) {}
+inline void DumpRing(const char*) {}
+inline void PollCommands() {}
+inline void RotateIfLarge(const char*, const char*, off_t) {}
+} // namespace ps4diag
+
+#endif // PS4_DIAG

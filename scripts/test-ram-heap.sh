@@ -10,12 +10,20 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="${OUT:-/tmp/opencode/ram_heap_test}"
 CXX="${CXX:-g++}"
+PLATFORM_DIR="${PLATFORM_DIR:-$REPO_ROOT/src/kodi/xbmc/platform/ps4}"
+if [[ ! -f "$PLATFORM_DIR/PS4RamHeap.cpp" ]]; then
+  PLATFORM_DIR="$REPO_ROOT/port/overlay/xbmc/platform/ps4"
+fi
+[[ -f "$PLATFORM_DIR/PS4RamHeap.cpp" ]] || {
+  echo "ERROR: PS4RamHeap.cpp not found; initialize src/kodi or apply port/" >&2
+  exit 2
+}
 
 mkdir -p "$(dirname "$OUT")"
 "$CXX" -std=c++17 -O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer \
-  -I"$REPO_ROOT/src/kodi/xbmc/platform/ps4" \
+  -I"$PLATFORM_DIR" \
   "$REPO_ROOT/tools/ram-heap-test/ram_heap_test.cpp" \
-  "$REPO_ROOT/src/kodi/xbmc/platform/ps4/PS4RamHeap.cpp" \
+  "$PLATFORM_DIR/PS4RamHeap.cpp" \
   -o "$OUT"
 
 "$OUT"

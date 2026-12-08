@@ -53,11 +53,20 @@ tar xf "$archive" -C "$(dirname "$SRC")"
 log "aplicando parches Orbis"
 patch -d "$SRC" -p1 --forward < "$TOOLS/cpython-${VERSION}-orbis.patch" \
   || die "CPython patch failed"
+# Orbis rejects O_CLOEXEC on open() with EINVAL; _io.FileIO must not use it.
+patch -d "$SRC" -p1 --forward < "$TOOLS/cpython-${VERSION}-orbis-open-cloexec.patch" \
+  || die "CPython O_CLOEXEC patch failed"
+# Orbis has no POSIX advisory locks; use the port's ps4-trace VFS for
+# sqlite3.connect() and for add-on SQLite databases.
+patch -d "$SRC" -p1 --forward < "$TOOLS/cpython-${VERSION}-orbis-sqlite-vfs.patch" \
+  || die "CPython Orbis sqlite VFS patch failed"
 # La instrumentación de getpath escribe la excepción real en
 # /data/kodi-ps4/python-getpath.log; sin ella solo se ve el genérico
 # "error evaluating path".
 patch -d "$SRC" -p1 --forward < "$TOOLS/cpython-${VERSION}-getpath-debug.patch" \
   || die "CPython getpath debug patch failed"
+patch -d "$SRC" -p1 --forward < "$TOOLS/cpython-${VERSION}-encodings-debug.patch" \
+  || die "CPython encodings debug patch failed"
 # Orbis rechaza SOCK_CLOEXEC/SOCK_NONBLOCK en socket()/accept4()/socketpair()
 # con EPROTONOSUPPORT (43), igual que libcurl; no pasar esos flags.
 patch -d "$SRC" -p1 --forward < "$TOOLS/cpython-${VERSION}-orbis-socket.patch" \
@@ -92,6 +101,9 @@ CFLAGS="--target=x86_64-pc-freebsd12-elf -fPIC -fshort-wchar -fno-builtin-wcslen
 LDFLAGS="-nostdlib -fuse-ld=lld -pie -Wl,-m,elf_x86_64 \
 -Wl,--script,$PS4SDK/link.x -Wl,--eh-frame-hdr -L$PS4SDK/lib \
 -L$DEPS_PS4/lib -lc -lkernel -lc++"
+# The SDK release asset's mode_t is 32-bit; the kernel writes 16 bits.
+# CPython is C-only, so narrowing it here does not affect libc++.
+STAT_FIX="-include $TOOLS/ps4_stat_fix.h"
 
 (
   cd "$BUILD"
@@ -110,7 +122,7 @@ LDFLAGS="-nostdlib -fuse-ld=lld -pie -Wl,-m,elf_x86_64 \
   cp "$TOOLS/Setup.local" Modules/Setup.local
 
   log "compilando libpython3.14.a"
-  make -j"$(nproc)" libpython3.14.a > build.log 2>&1 \
+  make -j"$(nproc)" libpython3.14.a CFLAGS="$CFLAGS $STAT_FIX" > build.log 2>&1 \
     || { tail -60 build.log; die "CPython build failed"; }
 
   # libmpdec and HACL are static helper archives in a normal shared build.

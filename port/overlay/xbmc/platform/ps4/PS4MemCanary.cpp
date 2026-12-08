@@ -38,9 +38,13 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <sys/resource.h>
+
+extern "C" int sceKernelInternalMemoryGetAvailableSize(size_t* size);
 #include <unistd.h>
 
 #include <orbis/libkernel.h>
+
+#if PS4_DIAG
 
 namespace
 {
@@ -219,6 +223,10 @@ void PS4MemCanaryLog(const char* tag)
 
   const uint64_t flex = KODI::MEMORY::GetAvailableFlexibleMemorySize();
   const uint64_t direct = KODI::MEMORY::GetAvailableDirectMemorySize();
+  size_t internal = 0;
+  const int internalRc = sceKernelInternalMemoryGetAvailableSize(&internal);
+  if (internalRc != 0)
+    internal = 0;
   const uint64_t rss = KODI::MEMORY::GetCurrentRssBytes();
   const uint64_t rssMax = RssMaxBytes();
   const void* brkPtr = sbrk(0);
@@ -242,12 +250,13 @@ void PS4MemCanaryLog(const char* tag)
   char line[448];
   const int length = snprintf(
       line, sizeof(line),
-      "PS4MEM ts=%llu t=%lld tag=%s flex=%lluKB direct=%lluKB rss=%lluKB rssmax=%lluKB "
-      "brk=%s data=%lld as=%lld\n",
+      "PS4MEM ts=%llu t=%lld tag=%s flex=%lluKB direct=%lluKB internal=%lluKB "
+      "rss=%lluKB rssmax=%lluKB brk=%s data=%lld as=%lld\n",
       static_cast<unsigned long long>(ps4diag::WallMs()), static_cast<long long>(nowMs),
       tag ? tag : "?",
       static_cast<unsigned long long>(flex / 1024),
       static_cast<unsigned long long>(direct / 1024),
+      static_cast<unsigned long long>(internal / 1024),
       static_cast<unsigned long long>(rss / 1024),
       static_cast<unsigned long long>(rssMax / 1024), brk, data, as);
   if (length > 0)
@@ -273,147 +282,9 @@ void PS4MemCanaryLog(const char* tag)
     PS4MemMapSnapshot(tag);
 }
 
-void PS4MemoryReleaseForPlayback()
-{
-  const uint64_t flexible = KODI::MEMORY::GetAvailableFlexibleMemorySize();
-  /* flex=0 is exactly when the release is needed; the old `flexible == 0`
-   * early return skipped the cleanup under the worst pressure. */
-  if (flexible >= 192ULL * 1024ULL * 1024ULL)
-    return;
-
-  /* Home/TextureManager cleanup takes the graphics context and must run on
-   * the GUI thread.  CAddonInstallJob::DoWork runs on a CJobManager worker;
-   * doing GUI work there can deadlock while the GUI thread waits for the
-   * install job.  Skip it off-thread instead of risking a freeze. */
-  const auto messenger = CServiceBroker::GetAppMessenger();
-  if (!messenger || !messenger->IsGUIThread())
-  {
-    PS4MemCanaryLog("playback-release-skip-non-gui");
-    CLog::Log(LOGINFO,
-              "PS4 playback: flex={} MB; skipping GUI release on non-GUI thread",
-              flexible / (1024ULL * 1024ULL));
-    return;
-  }
-
-  PS4MemCanaryLog("playback-release-before");
-  CLog::Log(LOGINFO,
-            "PS4 playback: flex={} MB; releasing Home/PVR resources before opening video",
-            flexible / (1024ULL * 1024ULL));
-
-  if (CGUIComponent* gui = CServiceBroker::GetGUI())
-  {
-    gui->GetLargeTextureManager().CleanupUnusedImages(true);
-    gui->GetTextureManager().FreeUnusedTextures(0);
-    if (CGUIWindow* home = gui->GetWindowManager().GetWindow(WINDOW_HOME))
-      home->FreeResources(true);
-  }
-
-  PS4MemCanaryLog("playback-release-after");
-}
-
-void PS4MemoryReleaseInactiveWindows(bool cleanupPvrImages)
-{
-  if (CGUIComponent* gui = CServiceBroker::GetGUI())
-  {
-    CGUIWindowManager& wm = gui->GetWindowManager();
-    const int active = wm.GetActiveWindow();
-    /* Heavy windows keep their skin XML, controls and images alive after
-     * the user leaves them.  Free the inactive ones; the active window is
-     * the Add-on browser or a dialog and must stay intact. */
-    for (const int id : {WINDOW_HOME, WINDOW_TV_CHANNELS, WINDOW_TV_GUIDE,
-                         WINDOW_WEATHER, WINDOW_FULLSCREEN_VIDEO, WINDOW_VIDEO_NAV,
-                         WINDOW_MUSIC_NAV, WINDOW_PROGRAMS, WINDOW_PICTURES})
-    {
-      if (id == active)
-        continue;
-      if (CGUIWindow* window = wm.GetWindow(id))
-        window->FreeResources(true);
-    }
-
-    gui->GetLargeTextureManager().CleanupUnusedImages(true);
-    gui->GetTextureManager().FreeUnusedTextures(0);
-  }
-
-  /* Channel logos are cached as textures by the PVR windows.  Drop the
-   * stale image references only on the install path; the periodic guard
-   * must not touch the texture DB every two seconds. */
-  if (cleanupPvrImages)
-  {
-    PVR::CPVRManager& pvr = CServiceBroker::GetPVRManager();
-    if (pvr.IsStarted())
-    {
-      if (auto groups = pvr.ChannelGroups())
-        groups->CleanupCachedImages();
-    }
-  }
-}
-
-void PS4MemoryReleaseForAddonInstall()
-{
-  /* The install job runs on a worker thread, but GUI/window resources can
-   * only be unloaded on the GUI thread.  CAddonInstaller::DoInstall calls
-   * this before queuing the job when it is on the GUI thread. */
-  PS4MemoryReleaseForPlayback();
-  PS4MemoryReleaseInactiveWindows(true);
-
-  /* The 64 MB emergency reserve is held out of the flexible pool.  A small
-   * add-on install can need only a few MB, but the fixed 64 MB guard used
-   * to abort before the reserve was ever considered.  Release it for the
-   * install; CAddonInstallJob restores it when the job returns. */
-  if (KODI::MEMORY::GetAvailableFlexibleMemorySize() < 128ULL * 1024ULL * 1024ULL)
-  {
-    (void)PS4HeapReserveRelease();
-    (void)PS4MemoryReserveRelease();
-    PS4MemCanaryLog("addon-install-reserve-released");
-  }
-  PS4MemCanaryLog("addon-install-release-after");
-}
-
-/* Memory-policy entry points used by the PS4 pvr.iptvsimple patches.  The
- * add-on declares them weak so it still builds on other platforms; the
- * release wrapper provides a conservative flexible-heap check instead of
- * the dynamic per-domain budgets used by the diagnostic series. */
-extern "C" size_t PS4MemoryLoadBudget(size_t requested, const char* /*tag*/)
-{
-  /* Playlist/EPG buffers above the 256 KB flex/direct threshold are served
-   * by the direct arena (operator new or PS4BulkAlloc), so a low flexible
-   * pool must not veto them: with flex around 14 MB the old 16 MB guard
-   * denied even the 65 KB M3U.  Keep a ceiling so a bogus size cannot ask
-   * the allocator for the whole arena; the add-on already catches
-   * std::bad_alloc and reports "out of memory". */
-  constexpr size_t kMaxLoad = 512ULL * 1024ULL * 1024ULL;
-  return requested <= kMaxLoad ? requested : 0;
-}
-
-extern "C" size_t PS4MemoryLoadLimit()
-{
-  /* LZMA dictionary/decoder ceiling for EPG xz data; the decompressed
-   * buffer itself is allocated with PS4BulkAlloc (direct arena). */
-  return 256ULL * 1024ULL * 1024ULL;
-}
-
-extern "C" void* PS4BulkAlloc(size_t bytes, const char* tag)
-{
-  /* Phase A: keep the legacy behaviour (flex) unless the auto routing is
-   * explicitly enabled with PS4_BULK_AUTO=1 or /data/kodi-ps4/bulk-auto.
-   * Phase B switches PVR/EPG and add-ons to AUTO after console validation. */
-  const unsigned flags = ps4_bulk_auto_enabled() ? PS4_BULK_AUTO : PS4_BULK_FLEX;
-  return ps4_bulk_alloc_ex(bytes, tag, flags, PS4_BULK_DOMAIN_P1);
-}
-
-extern "C" void* PS4BulkResize(void* ptr, size_t bytes, const char* tag)
-{
-  return ps4_bulk_realloc(ptr, bytes, tag);
-}
-
-extern "C" void PS4BulkFree(void* ptr)
-{
-  ps4_bulk_free(ptr);
-}
-
+#endif // PS4_DIAG
 #else
 
-void PS4MemCanaryStart() {}
-void PS4MemCanaryLog(const char*) {}
+/* Non-Orbis builds use the macros/no-ops from PS4MemCanary.h. */
 
 #endif

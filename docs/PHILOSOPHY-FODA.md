@@ -1,6 +1,6 @@
 # Runtime philosophy — Kodi PS4
 
-**Updated:** 2026-12-03 · **Base:** Kodi 22.0 RC2 Piers
+**Updated:** 2026-12-04 · **Base:** Kodi 22.0 RC2 Piers
 `d686683a55d5`
 
 ## 1. What this project is
@@ -80,7 +80,7 @@ Kodi keeps its logic, UI, add-on manager and settings. The port supplies:
 
 ## 5. Deprecated approaches
 
-- Patching `pvr.iptvsimple`, `game.libretro` or any specific add-on.
+- Patching `pvr.iptvsimple` or any specific add-on.
 - Static built-in tables as the primary add-on path; they are only a
   fallback.
 - Shipping test playlists, provider artwork or a console-specific

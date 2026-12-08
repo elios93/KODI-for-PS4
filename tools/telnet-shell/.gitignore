@@ -1,0 +1,8 @@
+*~
+*.o
+*.bin
+*.pkg
+*.elf
+*.oelf
+sce_sys
+sce_module

@@ -615,8 +615,10 @@ extern "C" size_t ps4_bulk_used(int domain)
 extern "C" unsigned ps4_bulk_pressure()
 {
   unsigned pressure = 0;
-  const uint64_t flex = KODI::MEMORY::GetAvailableFlexibleMemorySize();
-  const uint64_t direct = KODI::MEMORY::GetAvailableDirectMemorySize();
+  /* Reuse the allocator's short-lived samples: a bulk allocation is not a
+   * reason to pay two kernel calls when the same decision was just made. */
+  const uint64_t flex = ps4_ram_available_flexible();
+  const uint64_t direct = ps4_ram_available_direct();
   if (flex < kFlexLowBytes)
     pressure |= PS4_BULK_PRESSURE_FLEX_LOW;
   if (flex < kFlexCriticalBytes)

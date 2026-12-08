@@ -1,0 +1,33 @@
+name: port
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Clone Kodi at the port base
+        run: |
+          rm -rf src/kodi
+          git clone --depth 1 --branch 22.0rc2-Piers \
+            https://github.com/xbmc/xbmc.git src/kodi
+          git -C src/kodi config user.name "kodi-ps4 ci"
+          git -C src/kodi config user.email "ci@kodi-ps4.invalid"
+
+      - name: Apply the release series
+        run: |
+          KODI_DIR="$PWD/src/kodi" PORT_DIR="$PWD/port" \
+            ./scripts/kodi-port.sh apply
+          KODI_DIR="$PWD/src/kodi" PORT_DIR="$PWD/port" \
+            ./scripts/kodi-port.sh check
+
+      - name: Runtime source contracts
+        run: python3 ./scripts/test-runtime-contracts.py --require-kodi

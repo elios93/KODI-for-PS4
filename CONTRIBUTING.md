@@ -10,14 +10,13 @@ Read, in this order:
 
 1. `README.md` — what works and how the port is organized.
 2. `port/README.md` — patch series, overlays and the capture/apply workflow.
-3. `docs/UPSTREAM-SYNC.md` — mandatory upstream check before every build.
-4. `docs/ADDONS-SUPPORT.md` — the addon/Python support goal and limits.
-5. `PRIVACY.md` — what must never be committed.
+3. `docs/ADDONS-SUPPORT.md` — the add-on/Python support goal and limits.
+4. `PRIVACY.md` — what must never be committed.
 
 Do not change Kodi's logic, UI or behavior. The port provides translators
 (GLES/EGL→GNM, FFmpeg/network/TLS/DNS/audio) and the platform glue. A change
-that alters Kodi behavior needs a documented exception in
-`docs/sessions/<date>.md`.
+that alters Kodi behavior needs a documented exception in the pull request
+and must be justified against the upstream base.
 
 ## Development workflow
 
@@ -49,7 +48,7 @@ Diagnostic canaries, probes, memory guards and crash handlers belong in
   translators and packaging.
 - Minimal ABI/toolchain compatibility patches for upstream Kodi.
 - Documentation, tests and reproducible evidence.
-- Addon/Python support improvements that keep the package generic.
+- Add-on/Python support improvements that keep the package generic.
 
 We do not accept:
 
@@ -65,9 +64,9 @@ We do not accept:
 - Validate every buffer, pitch, row, alignment and size before writing.
   Memory corruption shows up later as `bad_alloc`, corrupt textures or
   `CE-34878-0`.
-- For C/assembly fixes, analyze the real artifact with REA/Ghidra and record
-  the function, address, instructions and the limit check in the session
-  notes.
+- For C/assembly fixes, analyze the real artifact with a disassembler or
+  debugger and record the function, address, instructions and the limit
+  check in the pull request.
 - Do not add per-frame or per-8-KiB logging to release builds.
 
 ## Validation and evidence
@@ -102,14 +101,14 @@ Use placeholders such as `<console>`, `<host>`, `<server>` and
 ```
 
 Do not include prompts, tool traces, model names, session identifiers or
-other automated-tooling metadata in commits, issues, pull requests or documentation.
-Contributions must be understandable from the code, the tests and the
-evidence alone.
+other automated-tooling metadata in commits, issues, pull requests or
+documentation. Contributions must be understandable from the code, the
+tests and the evidence alone.
 
 ## Commits and pull requests
 
 - One logical change per commit; imperative subject, short body when needed.
-- Reference the issue or session note.
+- Reference the issue or the change description.
 - Fill in `.github/PULL_REQUEST_TEMPLATE.md`.
 - Keep the history reviewable; do not mix formatting, refactors and behavior.
 - Contributions are accepted under the repository license (see `LICENSE`).
@@ -118,20 +117,3 @@ evidence alone.
 ## Reporting
 
 - Bugs and feature requests: use the issue templates.
-- Security problems: follow `SECURITY.md`; do not open a public issue with
-  details.
-- Conduct problems: follow `CODE_OF_CONDUCT.md`.
-
-## License
-
-This repository is distributed under the GNU General Public License v3.0;
-see `LICENSE` and `NOTICE.md`. Kodi is GPL-2.0-or-later. By contributing you
-agree that your contribution can be distributed under the repository
-license.
-
-## Language
-
-All GitHub-facing content is written in English: README and docs,
-changelog entries, release notes, commit messages, issues, pull requests
-and review comments. Development notes that are not part of the public
-tree may use another language.

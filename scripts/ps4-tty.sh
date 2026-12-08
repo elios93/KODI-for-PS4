@@ -19,6 +19,7 @@
 #   ./scripts/ps4-tty.sh --job-log <id> [lines]
 #   ./scripts/ps4-tty.sh --wait <id> [seconds]
 #   ./scripts/ps4-tty.sh --cancel <id>
+#   ./scripts/ps4-tty.sh --repl
 #   ./scripts/ps4-tty.sh --runscript /data/kodi-ps4/test.py
 #   ./scripts/ps4-tty.sh --input Select
 #   ./scripts/ps4-tty.sh --dismiss
@@ -202,6 +203,45 @@ send_tty() {
   die "sin respuesta en ${wait}s; servicio ocupado o caído (no se usa fallback por defecto)"
 }
 
+cmd_repl() {
+  local line code body
+  printf 'Kodi PS4 TTY (py persistente). :help, :quit; línea vacía ejecuta.\n'
+  while true; do
+    if [[ -n "$code" ]]; then printf '... '; else printf '>>> '; fi
+    IFS= read -r line || break
+    case "$line" in
+      :quit|:exit|:q)
+        break
+        ;;
+      :help)
+        printf '%s\n' "Python normal; línea vacía ejecuta el bloque."
+        printf '%s\n' ":py <code>   ejecuta una línea ya"
+        printf '%s\n' ":raw <cmd>   comando del TTY (ls, cat, stat, rpc, ...)"
+        printf '%s\n' ":quit        salir"
+        continue
+        ;;
+      :py\ *)
+        body="$(send_tty "py ${line#:py }" "$WAIT")" || continue
+        printf '%s\n' "$body"
+        continue
+        ;;
+      :raw\ *)
+        body="$(send_tty "${line#:raw }" "$WAIT")" || continue
+        printf '%s\n' "$body"
+        continue
+        ;;
+    esac
+    if [[ -z "$line" ]]; then
+      [[ -z "$code" ]] && continue
+      body="$(send_tty "py ${code}" "$WAIT")" || { code=""; continue; }
+      printf '%s\n' "$body"
+      code=""
+    else
+      code+="$line"$'\n'
+    fi
+  done
+}
+
 maybe_check_rc() {
   local body="$1" rc
   ((CHECK_RC)) || return 0
@@ -338,6 +378,9 @@ case "${1:-}" in
   --screenshot)
     body="$(send_tty screenshot 10)" || exit $?
     printf '%s\n' "$body"
+    ;;
+  --repl)
+    cmd_repl
     ;;
   --py)
     [[ -n "${2:-}" ]] || die "uso: --py '<codigo>'"

@@ -8,7 +8,11 @@
 
 #pragma once
 
-#if defined(TARGET_PS4)
+#ifndef PS4_DIAG
+#define PS4_DIAG 1
+#endif
+
+#if defined(TARGET_PS4) && PS4_DIAG
 
 #include <unistd.h>
 
@@ -26,4 +30,9 @@ inline bool PS4VideoTrace()
 }
 } // namespace
 
-#endif // TARGET_PS4
+#elif defined(TARGET_PS4)
+
+/* A macro keeps the probe name out of the release symbol table. */
+#define PS4VideoTrace() false
+
+#endif // TARGET_PS4 && PS4_DIAG

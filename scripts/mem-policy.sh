@@ -14,7 +14,8 @@
 # Ranges (validated here and in the C++ loader):
 #   flex_floor_mb        8..256   default 48
 #   flex_critical_mb     4..128   default 16   (must stay below the floor)
-#   direct_threshold_kb  0..4096  default 8    (0 = every allocation direct)
+#   direct_threshold_kb  0..4096  default 256  (0 = every allocation direct)
+#                                  allocations below 16 KB always stay in flex
 #
 # After `set`, restart Kodi: the heap reads the file once at init.  Verify
 # with `show` (the "effective" line comes from ram.log) and with
@@ -91,7 +92,7 @@ set_policy() {
 
 reset_policy() {
   curl -s --max-time 20 -Q "DELE ${REMOTE}" "${FTP}/" >/dev/null 2>&1 || true
-  ok "política borrada; vuelven los defaults (48/16/8)"
+  ok "política borrada; vuelven los defaults (48/16/256)"
 }
 
 case "${1:-show}" in

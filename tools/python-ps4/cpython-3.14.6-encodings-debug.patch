@@ -1,0 +1,97 @@
+--- a/Python/codecs.c
++++ b/Python/codecs.c
+@@ -1567,6 +1567,45 @@
+ }
+ 
+ 
++#ifdef __ORBIS__
++static void
++ps4_log_encodings_tb(FILE *f, PyObject *tb)
++{
++    PyObject *cur = Py_NewRef(tb);
++    for (int depth = 0; cur != NULL && depth < 16; depth++) {
++        PyObject *frame = PyObject_GetAttrString(cur, "tb_frame");
++        PyObject *lineno = PyObject_GetAttrString(cur, "tb_lineno");
++        if (frame != NULL) {
++            PyObject *code = PyObject_GetAttrString(frame, "f_code");
++            if (code != NULL) {
++                PyObject *filename = PyObject_GetAttrString(code, "co_filename");
++                PyObject *name = PyObject_GetAttrString(code, "co_name");
++                const char *fname = filename != NULL ? PyUnicode_AsUTF8(filename) : NULL;
++                const char *func = name != NULL ? PyUnicode_AsUTF8(name) : NULL;
++                long line = lineno != NULL ? PyLong_AsLong(lineno) : -1;
++                fprintf(f, "frame=%s:%ld in %s\n",
++                        fname != NULL ? fname : "?", line,
++                        func != NULL ? func : "?");
++                Py_XDECREF(filename);
++                Py_XDECREF(name);
++                Py_DECREF(code);
++            }
++            Py_XDECREF(lineno);
++            Py_DECREF(frame);
++        }
++        PyObject *next = PyObject_GetAttrString(cur, "tb_next");
++        Py_DECREF(cur);
++        if (next == Py_None) {
++            Py_DECREF(next);
++            next = NULL;
++        }
++        cur = next;
++        PyErr_Clear();
++    }
++    Py_XDECREF(cur);
++}
++#endif
++
+ PyStatus
+ _PyCodec_InitRegistry(PyInterpreterState *interp)
+ {
+@@ -1691,6 +1730,48 @@
+     // search functions, so this is done after everything else is initialized.
+     PyObject *mod = PyImport_ImportModule("encodings");
+     if (mod == NULL) {
++#ifdef __ORBIS__
++        FILE *f = fopen("/data/kodi-ps4/python-encodings.log", "a");
++        if (f != NULL) {
++            PyObject *type = NULL, *value = NULL, *tb = NULL;
++            PyErr_Fetch(&type, &value, &tb);
++            PyErr_NormalizeException(&type, &value, &tb);
++            fprintf(f, "=== encodings import failed ===\n");
++            if (type != NULL) {
++                PyObject *s = PyObject_Str(type);
++                const char *cs = s != NULL ? PyUnicode_AsUTF8(s) : NULL;
++                fprintf(f, "type=%s\n", cs != NULL ? cs : "(?)");
++                Py_XDECREF(s);
++            }
++            if (value != NULL) {
++                PyObject *s = PyObject_Str(value);
++                const char *cs = s != NULL ? PyUnicode_AsUTF8(s) : NULL;
++                fprintf(f, "value=%s\n", cs != NULL ? cs : "(?)");
++                Py_XDECREF(s);
++            }
++            if (tb != NULL) {
++                fprintf(f, "traceback=present\n");
++                ps4_log_encodings_tb(f, tb);
++            }
++            PyObject *path = PySys_GetObject("path");
++            if (path != NULL) {
++                PyObject *repr = PyObject_Repr(path);
++                const char *cs = repr != NULL ? PyUnicode_AsUTF8(repr) : NULL;
++                fprintf(f, "sys.path=%s\n", cs != NULL ? cs : "(?)");
++                Py_XDECREF(repr);
++            }
++            PyObject *hooks = PySys_GetObject("path_hooks");
++            if (hooks != NULL) {
++                PyObject *repr = PyObject_Repr(hooks);
++                const char *cs = repr != NULL ? PyUnicode_AsUTF8(repr) : NULL;
++                fprintf(f, "sys.path_hooks=%s\n", cs != NULL ? cs : "(?)");
++                Py_XDECREF(repr);
++            }
++            fflush(f);
++            fclose(f);
++            PyErr_Restore(type, value, tb);
++        }
++#endif
+         return PyStatus_Error("Failed to import encodings module");
+     }
+     Py_DECREF(mod);

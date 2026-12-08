@@ -69,6 +69,13 @@ extern "C"
 
   /* Domain chosen by the flex-floor policy, or -1 to stay in flex. */
   int ps4_ram_choose_domain(size_t bytes, int hint);
+
+  /* Recent availability samples for allocation routing.  The kernel queries
+   * are cached for a short interval so operator new does not pay a kernel
+   * call per allocation; use the raw KODI::MEMORY helpers when an exact
+   * reading is required (GUI memory display, logs). */
+  uint64_t ps4_ram_available_flexible();
+  uint64_t ps4_ram_available_direct();
   void* ps4_ram_alloc_aligned(
       size_t bytes, size_t alignment, const char* tag, unsigned flags, int domain);
   void* ps4_ram_realloc(void* ptr, size_t bytes, const char* tag);

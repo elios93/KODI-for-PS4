@@ -8,9 +8,12 @@
 
 #include "PS4Runtime.h"
 
+#include "PS4AddonAllocator.h"
 #include "PS4BulkMemory.h"
 #include "PS4HardwareProfile.h"
+#include "PS4KState.h"
 #include "PS4MemCanary.h"
+#include "PS4ModuleFile.h"
 #include "PS4OwnerHooks.h"
 #include "PS4OwnerLimits.h"
 #include "PS4OwnerRegistry.h"
@@ -18,12 +21,15 @@
 #include "PS4RamHeap.h"
 #include "PS4RamProbe.h"
 #include "PS4Safety.h"
+#include "PS4Time.h"
 #include "ServiceBroker.h"
 #include "messaging/ApplicationMessenger.h"
 #include "utils/MemUtils.h"
 #include "utils/log.h"
 
 #include <atomic>
+#include <cerrno>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -33,12 +39,73 @@
 
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 #if defined(__ORBIS__)
 #include <orbis/libkernel.h>
 
 extern "C" void PS4CryptoSetDirectAllocator();
+/* Kernel objects (threads, mutexes, condition variables) live in a pool
+ * separate from flexible/direct memory.  OpenOrbis may not declare this. */
+extern "C" int sceKernelInternalMemoryGetAvailableSize(size_t* size);
+
+/* OpenOrbis' sysconf() returns stub values for the memory and CPU queries
+ * (page size -1, a handful of physical pages).  CPython's os.sysconf() and
+ * Kodi's hardware profile both use them, so translate the queries to the
+ * native pools.  The direct pool is the memory the application can use. */
+extern "C" long __real_sysconf(int name);
+
+/* The direct-pool size is fixed for the process lifetime; cache it so
+ * os.sysconf() does not repeat the kernel query on every call. */
+static uint64_t PS4DirectTotalBytes()
+{
+  static std::atomic<uint64_t> cached{0};
+  uint64_t total = cached.load(std::memory_order_relaxed);
+  if (total == 0)
+  {
+    total = sceKernelGetDirectMemorySize();
+    if (total != 0)
+      cached.store(total, std::memory_order_relaxed);
+  }
+  return total;
+}
+
+extern "C" long __wrap_sysconf(int name)
+{
+  constexpr long kPageSize = 16384;
+  switch (name)
+  {
+    case _SC_PAGESIZE:
+      return kPageSize;
+
+    case _SC_PHYS_PAGES:
+    {
+      const uint64_t total = PS4DirectTotalBytes();
+      if (total > 0)
+        return static_cast<long>(total / static_cast<uint64_t>(kPageSize));
+      break;
+    }
+
+    case _SC_AVPHYS_PAGES:
+    {
+      const uint64_t total = PS4DirectTotalBytes();
+      if (total == 0)
+        break;
+      const uint64_t available = KODI::MEMORY::GetAvailableDirectMemorySize();
+      return static_cast<long>(available / static_cast<uint64_t>(kPageSize));
+    }
+
+    case _SC_NPROCESSORS_CONF:
+    case _SC_NPROCESSORS_ONLN:
+      /* Both PS4 models expose eight Jaguar cores; the Orbis value is 0. */
+      return 8;
+
+    default:
+      break;
+  }
+  return __real_sysconf(name);
+}
 #endif
 
 namespace
@@ -57,6 +124,48 @@ struct PS4ModuleEntry
 
 std::mutex g_moduleMutex;
 std::map<std::string, PS4ModuleEntry> g_modules;
+
+/* Passed as argp to sceKernelLoadStartModule().  The add-on CRT copies it
+ * before .init_array and uses it for operator new/delete, so objects created
+ * by the add-on live on Kodi's heap and can be freed by Kodi. */
+PS4Addon::Allocator g_addonAllocator{PS4Addon::ALLOCATOR_VERSION,
+                                     sizeof(PS4Addon::Allocator),
+                                     std::malloc,
+                                     std::free,
+                                     std::calloc,
+                                     std::realloc,
+                                     ::posix_memalign};
+
+using ModuleFileInfo = PS4ModuleFileInfo;
+
+const char* ModuleFileFormat(const ModuleFileInfo& file)
+{
+  if (file.self)
+    return file.elf ? "self" : "self(no-elf)";
+  return file.elf ? "elf" : "unknown";
+}
+
+const char* ModuleErrorName(uint32_t rc)
+{
+  switch (rc)
+  {
+    case 0x80020001:
+      return "EPERM";
+    case 0x80020002:
+      return "ENOENT";
+    case 0x80020008:
+      return "ENOEXEC";
+    case 0x8002000c:
+      return "ENOMEM";
+    default:
+      return "UNKNOWN";
+  }
+}
+
+ModuleFileInfo InspectModuleFile(const char* path)
+{
+  return PS4InspectModuleFile(path);
+}
 
 /* Lifecycle owner registry: one entry per add-on ID.  It records create,
  * instance, destroy and memory transitions so the runtime can detect
@@ -165,6 +274,7 @@ bool RuntimeEnabled()
 
 } // namespace
 
+#if PS4_DIAG
 void PS4RuntimeBootTrace(const char* step, bool reset)
 {
   const int flags = O_WRONLY | O_CREAT | (reset ? O_TRUNC : O_APPEND);
@@ -175,7 +285,8 @@ void PS4RuntimeBootTrace(const char* step, bool reset)
   char line[160];
   const int length =
       std::snprintf(line, sizeof(line), "t=%llu step=%s\n",
-                    static_cast<unsigned long long>(PS4PerfNowUs()), step != nullptr ? step : "?");
+                    static_cast<unsigned long long>(kodi::ps4::NowUs()),
+                    step != nullptr ? step : "?");
   if (length > 0)
   {
     const size_t total =
@@ -184,6 +295,7 @@ void PS4RuntimeBootTrace(const char* step, bool reset)
   }
   close(fd);
 }
+#endif
 
 void PS4RuntimeStart()
 {
@@ -204,7 +316,9 @@ void PS4RuntimeStart()
 
   g_shuttingDown.store(false, std::memory_order_relaxed);
   InstallOwnerHooks();
+#if PS4_DIAG
   PS4PerfInit();
+#endif
   PS4RuntimeBootTrace("perf-ok");
   PS4SafetyInit();
   PS4RuntimeBootTrace("safety-ok");
@@ -218,10 +332,20 @@ void PS4RuntimeStart()
   PS4RuntimeBootTrace("bulk-ok");
   PS4RamProbeStart();
   PS4RuntimeBootTrace("probe-ok");
+  KODI::PLATFORM::PS4::StartKernelStateWatcher();
+  PS4RuntimeBootTrace("kstate-ok");
 
-  CLog::Log(LOGINFO, "PS4RUNTIME start tsc_mhz={} flex_kb={} direct_kb={}", PS4PerfTscMHz(),
+#if PS4_DIAG
+  const uint32_t tscMHz = PS4PerfTscMHz();
+#else
+  const uint32_t tscMHz = 0;
+#endif
+  CLog::Log(LOGINFO, "PS4RUNTIME start tsc_mhz={} flex_kb={} direct_kb={}", tscMHz,
             KODI::MEMORY::GetAvailableFlexibleMemorySize() / 1024,
             KODI::MEMORY::GetAvailableDirectMemorySize() / 1024);
+  CLog::Log(LOGINFO, "PS4RUNTIME sysconf page={} phys_pages={} avail_pages={} cores={}",
+            sysconf(_SC_PAGESIZE), sysconf(_SC_PHYS_PAGES), sysconf(_SC_AVPHYS_PAGES),
+            sysconf(_SC_NPROCESSORS_ONLN));
   PS4RuntimeBootTrace("runtime-ok");
 }
 
@@ -236,7 +360,9 @@ void PS4RuntimeShutdown()
   PS4RuntimeOwnerDump("shutdown");
   PS4BulkMemoryShutdown();
   PS4SafetyShutdown();
+#if PS4_DIAG
   PS4PerfShutdown();
+#endif
   CLog::Log(LOGINFO, "PS4RUNTIME stop");
 }
 
@@ -268,10 +394,16 @@ bool PS4ModuleLoad(const char* path, void** handle)
   }
 
 #if defined(__ORBIS__)
-  const uint32_t raw = sceKernelLoadStartModule(path, 0, nullptr, 0, nullptr, nullptr);
+  const uint32_t raw = sceKernelLoadStartModule(path, sizeof(g_addonAllocator), &g_addonAllocator,
+                                                0, nullptr, nullptr);
   if (static_cast<int32_t>(raw) < 0)
   {
-    CLog::Log(LOGERROR, "PS4MODULE load failed path={} rc=0x{:08x}", path, raw);
+    const ModuleFileInfo file = InspectModuleFile(path);
+    CLog::Log(LOGERROR,
+              "PS4MODULE load failed path={} rc=0x{:08x} ({}) size={} magic=0x{:08x} "
+              "elf={} type=0x{:04x} machine=0x{:04x} phnum={} tls={} format={} elf_off=0x{:x}",
+              path, raw, ModuleErrorName(raw), file.size, file.magic, file.elf, file.type,
+              file.machine, file.phnum, file.tls, ModuleFileFormat(file), file.elfOffset);
     return false;
   }
 
@@ -282,7 +414,12 @@ bool PS4ModuleLoad(const char* path, void** handle)
   entry.loaded = true;
   g_modules[path] = entry;
   *handle = reinterpret_cast<void*>(static_cast<uintptr_t>(raw));
-  CLog::Log(LOGINFO, "PS4MODULE loaded path={} handle={}", path, static_cast<int32_t>(raw));
+  const ModuleFileInfo file = InspectModuleFile(path);
+  CLog::Log(LOGINFO,
+            "PS4MODULE loaded path={} handle={} size={} type=0x{:04x} machine=0x{:04x} "
+            "phnum={} tls={} format={} elf_off=0x{:x} alloc=bridge",
+            path, static_cast<int32_t>(raw), file.size, file.type, file.machine, file.phnum,
+            file.tls, ModuleFileFormat(file), file.elfOffset);
   return true;
 #else
   CLog::Log(LOGERROR, "PS4MODULE load unsupported path={}", path);
@@ -343,10 +480,15 @@ void PS4ModuleUnload(void* handle)
     const int32_t rc = sceKernelStopUnloadModule(static_cast<OrbisKernelModule>(raw), 0, nullptr, 0,
                                                  nullptr, nullptr);
     if (rc != 0)
+    {
+      /* Keep the entry: the module is still loaded.  Forgetting it here
+       * would make the next load create a second reference while the first
+       * one is still alive.  A later unload can retry. */
       CLog::Log(LOGERROR, "PS4MODULE unload failed path={} rc=0x{:08x}", item->second.path,
                 static_cast<uint32_t>(rc));
-    else
-      CLog::Log(LOGINFO, "PS4MODULE unloaded path={}", item->second.path);
+      return;
+    }
+    CLog::Log(LOGINFO, "PS4MODULE unloaded path={}", item->second.path);
 #endif
     g_modules.erase(item);
     return;
@@ -372,6 +514,12 @@ void PS4RuntimeLogProfile()
             profile.model, profile.neo, profile.cpuModel, profile.cpuCores, profile.cpuFreqMHz,
             profile.memoryFlexibleFreeMB, profile.memoryDirectFreeMB, profile.memoryDirectTotalMB,
             profile.videoWidth, profile.videoHeight, profile.refreshRate, profile.hdr10);
+
+  size_t internal = 0;
+  const int internalRc = sceKernelInternalMemoryGetAvailableSize(&internal);
+  CLog::Log(LOGINFO, "PS4RUNTIME internal_kb={} rc=0x{:08x}",
+            internalRc == 0 ? internal / 1024 : 0,
+            static_cast<uint32_t>(internalRc));
 }
 
 void PS4RuntimeMemoryEvent(const char* event, const char* detail)
@@ -414,6 +562,22 @@ void PS4RuntimeOwnerPush(const char* addonId)
     stack->index[stack->depth++] = index;
   else
     stack->index[kOwnerStackDepth - 1] = index;
+}
+
+void PS4RuntimeOwnerPushIndex(int ownerIndex)
+{
+  if (ownerIndex < 0 || !PS4RuntimeStarted())
+    return;
+
+  InstallOwnerHooks();
+  auto* stack = GetThreadOwnerStack();
+  if (stack == nullptr)
+    return;
+
+  if (stack->depth < kOwnerStackDepth)
+    stack->index[stack->depth++] = ownerIndex;
+  else
+    stack->index[kOwnerStackDepth - 1] = ownerIndex;
 }
 
 void PS4RuntimeOwnerPop()
@@ -564,4 +728,45 @@ bool PS4RuntimeReclaim(const char* reason)
 
   PS4RuntimeMemoryEvent("reclaim-end", why);
   return true;
+}
+
+/* Orbis has no process CWD: getcwd() returns ENOSYS.  CPython exposes
+ * os.getcwd()/os.path.abspath() through libc, so a Python add-on that uses
+ * a relative path fails even though Kodi itself only uses absolute paths.
+ * Keep the real call for hosts that implement it and provide a stable,
+ * generic app-root answer when the syscall is unavailable. */
+extern "C" char* __real_getcwd(char* buf, size_t size);
+
+extern "C" char* __wrap_getcwd(char* buf, size_t size)
+{
+  char* result = __real_getcwd(buf, size);
+  if (result != nullptr)
+    return result;
+
+  if (errno != ENOSYS)
+    return nullptr;
+
+  static constexpr char kOrbisCwd[] = "/app0";
+  constexpr size_t kOrbisCwdSize = sizeof(kOrbisCwd); // includes the NUL
+
+  if (buf == nullptr)
+  {
+    auto* allocated = static_cast<char*>(std::malloc(kOrbisCwdSize));
+    if (allocated == nullptr)
+    {
+      errno = ENOMEM;
+      return nullptr;
+    }
+    std::memcpy(allocated, kOrbisCwd, kOrbisCwdSize);
+    return allocated;
+  }
+
+  if (size < kOrbisCwdSize)
+  {
+    errno = ERANGE;
+    return nullptr;
+  }
+
+  std::memcpy(buf, kOrbisCwd, kOrbisCwdSize);
+  return buf;
 }

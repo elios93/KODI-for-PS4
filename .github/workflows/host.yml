@@ -1,0 +1,34 @@
+name: host
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Shell syntax
+        run: |
+          set -euo pipefail
+          for file in scripts/*.sh; do
+            bash -n "$file"
+          done
+
+      - name: Python syntax
+        run: python3 -m py_compile scripts/*.py tools/*.py
+
+      - name: Host contract tests
+        run: ./scripts/test-host.sh
+
+      - name: Documentation links
+        run: python3 scripts/check-docs.py
+
+      - name: Public snapshot and privacy
+        run: ./scripts/public-snapshot.sh "$RUNNER_TEMP/public-snapshot"

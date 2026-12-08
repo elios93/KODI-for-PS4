@@ -49,3 +49,6 @@ __pycache__/
 /tools/gnm-engine/glshim-test/glshim_test.oelf
 /tools/gnm-engine/glshim-test/*.o
 /tools/gnm-engine/glshim-test/*.a
+
+# Telnet-shell build products (support modules, SFO/icon)
+/tools/telnet-shell/build/

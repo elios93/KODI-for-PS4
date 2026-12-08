@@ -1,0 +1,334 @@
+--- a/libavformat/ps4http.c
++++ b/libavformat/ps4http.c
+@@ -24,6 +24,7 @@
+ #include "libavutil/error.h"
+ #include "libavutil/log.h"
+ #include "libavutil/mem.h"
++#include "libavutil/time.h"
+ 
+ #include <inttypes.h>
+ #include <fcntl.h>
+@@ -114,6 +115,13 @@
+     int last_error;
+     int eof;
+     int seen_open;
++    /* The native stack creates a fresh TCP/TLS connection for every
++     * sceHttpCreateConnectionWithURL() call.  HLS fetches one segment per
++     * URLContext, so without a pool every segment pays a full handshake.
++     * A connection is returned here only after the response body reached a
++     * clean EOF; aborted/seeked requests are destroyed instead. */
++    int reusable;
++    char* origin;
+     uint8_t* read_guard;
+     size_t read_guard_size;
+ } PS4HttpContext;
+@@ -128,6 +136,137 @@
+     return verifyErr == 0;
+ }
+ 
++/* Native HTTP connection pool.
++ *
++ * libSceHttp has keepalive support (the last argument of
++ * sceHttpCreateConnectionWithURL), but each call still creates a new
++ * connection object; deleting it after one response throws away the TLS
++ * session.  FFmpeg's HLS demuxer opens a URLContext per segment, so the
++ * captured stream paid 14 TLS handshakes in 65 s.  Keep a small free list
++ * keyed by scheme://host[:port] and create the next request on a pooled
++ * connection.  If the CDN closed the socket, the request/send fails and the
++ * caller retries once with a fresh connection; that fallback is the only
++ * path that pays a handshake after warm-up.
++ *
++ * The pool is process-wide and protected by a mutex because FFmpeg can
++ * prefetch (http_multiple=1) while the current segment is being read. */
++#define PS4HTTP_POOL_SIZE 16
++#define PS4HTTP_POOL_TTL_US (15 * 1000000LL)
++
++typedef struct PS4HttpPoolEntry
++{
++    char* origin;
++    int32_t conn;
++    int64_t last_used;
++} PS4HttpPoolEntry;
++
++static PS4HttpPoolEntry g_ps4HttpPool[PS4HTTP_POOL_SIZE];
++static pthread_mutex_t g_ps4HttpPoolLock = PTHREAD_MUTEX_INITIALIZER;
++
++/* Return scheme://host[:port] with userinfo and query/fragment removed. */
++static char* ps4http_origin(const char* url)
++{
++    if (!url)
++        return NULL;
++    const char* sep = strstr(url, "://");
++    if (!sep)
++        return NULL;
++    const char* host = sep + 3;
++    const char* at = memchr(host, '@', strcspn(host, "/?#"));
++    if (at)
++        host = at + 1;
++    const char* end = host + strcspn(host, "/?#");
++    if (end <= host)
++        return NULL;
++    const size_t scheme_len = (size_t)(sep + 3 - url);
++    const size_t host_len = (size_t)(end - host);
++    char* origin = av_malloc(scheme_len + host_len + 1);
++    if (!origin)
++        return NULL;
++    memcpy(origin, url, scheme_len);
++    memcpy(origin + scheme_len, host, host_len);
++    origin[scheme_len + host_len] = '\0';
++    return origin;
++}
++
++static int32_t ps4http_pool_get(const char* origin)
++{
++    if (!origin)
++        return -1;
++    int32_t conn = -1;
++    int32_t expired = -1;
++    const int64_t now = av_gettime_relative();
++
++    pthread_mutex_lock(&g_ps4HttpPoolLock);
++    for (int i = 0; i < PS4HTTP_POOL_SIZE; i++)
++    {
++        PS4HttpPoolEntry* entry = &g_ps4HttpPool[i];
++        if (!entry->origin || av_strcasecmp(entry->origin, origin) != 0)
++            continue;
++        if (now - entry->last_used <= PS4HTTP_POOL_TTL_US)
++            conn = entry->conn;
++        else
++            expired = entry->conn; /* server may have closed it long ago */
++        av_free(entry->origin);
++        entry->origin = NULL;
++        entry->conn = -1;
++        entry->last_used = 0;
++        break;
++    }
++    pthread_mutex_unlock(&g_ps4HttpPoolLock);
++
++    if (expired > 0)
++        sceHttpDeleteConnection(expired);
++    return conn;
++}
++
++static void ps4http_pool_put(const char* origin, int32_t conn, int reusable)
++{
++    if (conn <= 0)
++        return;
++    if (!origin || !reusable)
++    {
++        sceHttpDeleteConnection(conn);
++        return;
++    }
++
++    char* copy = av_strdup(origin);
++    int32_t evicted = -1;
++    if (!copy)
++    {
++        sceHttpDeleteConnection(conn);
++        return;
++    }
++
++    const int64_t now = av_gettime_relative();
++    pthread_mutex_lock(&g_ps4HttpPoolLock);
++    int slot = -1;
++    int oldest = 0;
++    for (int i = 0; i < PS4HTTP_POOL_SIZE; i++)
++    {
++        if (!g_ps4HttpPool[i].origin)
++        {
++            slot = i;
++            break;
++        }
++        if (g_ps4HttpPool[i].last_used < g_ps4HttpPool[oldest].last_used)
++            oldest = i;
++    }
++    if (slot < 0)
++    {
++        slot = oldest;
++        evicted = g_ps4HttpPool[slot].conn;
++        av_free(g_ps4HttpPool[slot].origin);
++    }
++    g_ps4HttpPool[slot].origin = copy;
++    g_ps4HttpPool[slot].conn = conn;
++    g_ps4HttpPool[slot].last_used = now;
++    pthread_mutex_unlock(&g_ps4HttpPoolLock);
++
++    if (evicted > 0)
++        sceHttpDeleteConnection(evicted);
++}
++
+ static int32_t ps4http_get_template(int32_t ctx, const char* user_agent, int64_t timeout)
+ {
+     pthread_mutex_lock(&g_ps4HttpTemplateLock);
+@@ -162,9 +301,13 @@
+     }
+     if (s->conn > 0)
+     {
+-        sceHttpDeleteConnection(s->conn);
++        /* Return the socket to the pool only after a complete response.
++         * A seek, an interrupted read or a failed request must close it so
++         * the next request starts on a known-good connection. */
++        ps4http_pool_put(s->origin, s->conn, s->reusable);
+         s->conn = -1;
+     }
++    s->reusable = 0;
+ }
+ 
+ /* FFmpeg only calls url_close() after a successful url_open2(); free the
+@@ -178,6 +321,7 @@
+     av_freep(&s->cookies);
+     av_freep(&s->referer);
+     av_freep(&s->headers);
++    av_freep(&s->origin);
+     av_freep(&s->read_guard);
+     s->read_guard_size = 0;
+ }
+@@ -221,18 +365,30 @@
+     return 0;
+ }
+ 
+-static int ps4http_send(PS4HttpContext* s, int64_t range_start)
++static int ps4http_send_impl(PS4HttpContext* s, int64_t range_start, int use_pool)
+ {
+     s->eof = 0;
+-    ps4http_log("send enter tpl=%d range=%" PRId64 " url=%.160s", s->tpl, range_start,
+-                s->url ? s->url : "(null)");
+-    const int32_t conn = sceHttpCreateConnectionWithURL(s->tpl, s->url, 1);
++    s->reusable = 0;
++    ps4http_log("send enter tpl=%d range=%" PRId64 " pool=%d url=%.160s", s->tpl,
++                range_start, use_pool, s->url ? s->url : "(null)");
++
++    int32_t conn = use_pool ? ps4http_pool_get(s->origin) : -1;
++    const int from_pool = conn > 0;
+     if (conn < 0)
+     {
+-        ps4http_log("send conn error=0x%08x", (unsigned)conn);
+-        av_log(NULL, AV_LOG_ERROR, "PS4HTTP connection error 0x%08x\n",
+-               (unsigned)conn);
+-        return AVERROR(EIO);
++        conn = sceHttpCreateConnectionWithURL(s->tpl, s->url, 1);
++        if (conn < 0)
++        {
++            ps4http_log("send conn error=0x%08x", (unsigned)conn);
++            av_log(NULL, AV_LOG_ERROR, "PS4HTTP connection error 0x%08x\n",
++                   (unsigned)conn);
++            return AVERROR(EIO);
++        }
++    }
++    else
++    {
++        ps4http_log("send pooled conn=%d origin=%.120s", conn,
++                    s->origin ? s->origin : "?");
+     }
+     s->conn = conn;
+     ps4http_log("send conn=%d range=%" PRId64, conn, range_start);
+@@ -240,7 +396,14 @@
+     const int32_t req = sceHttpCreateRequestWithURL(conn, ORBIS_METHOD_GET, s->url, 0);
+     if (req < 0)
+     {
+-        ps4http_log("send request-handle error=0x%08x conn=%d", (unsigned)req, conn);
++        ps4http_log("send request-handle error=0x%08x conn=%d pooled=%d",
++                    (unsigned)req, conn, from_pool);
++        if (from_pool)
++        {
++            /* The CDN may have closed the idle socket without telling us. */
++            ps4http_close_request(s);
++            return ps4http_send_impl(s, range_start, 0);
++        }
+         av_log(NULL, AV_LOG_ERROR, "PS4HTTP request error 0x%08x\n", (unsigned)req);
+         return AVERROR(EIO);
+     }
+@@ -254,6 +417,11 @@
+         if (sceHttpAddRequestHeader(req, "Range", range, 0) < 0)
+         {
+             ps4http_log("send range-header error req=%d range=%s", req, range);
++            if (from_pool)
++            {
++                ps4http_close_request(s);
++                return ps4http_send_impl(s, range_start, 0);
++            }
+             return AVERROR(EIO);
+         }
+     }
+@@ -261,7 +429,13 @@
+     int ret = ps4http_add_headers(s);
+     if (ret < 0)
+     {
+-        ps4http_log("send add-headers error=%d req=%d", ret, req);
++        ps4http_log("send add-headers error=%d req=%d pooled=%d", ret, req,
++                    from_pool);
++        if (from_pool)
++        {
++            ps4http_close_request(s);
++            return ps4http_send_impl(s, range_start, 0);
++        }
+         return ret;
+     }
+ 
+@@ -269,7 +443,13 @@
+     ret = sceHttpSendRequest(req, NULL, 0);
+     if (ret < 0)
+     {
+-        ps4http_log("send request error=0x%08x req=%d", (unsigned)ret, req);
++        ps4http_log("send request error=0x%08x req=%d pooled=%d", (unsigned)ret, req,
++                    from_pool);
++        if (from_pool)
++        {
++            ps4http_close_request(s);
++            return ps4http_send_impl(s, range_start, 0);
++        }
+         av_log(NULL, AV_LOG_ERROR, "PS4HTTP send error 0x%08x\n", (unsigned)ret);
+         return AVERROR(EIO);
+     }
+@@ -311,6 +491,12 @@
+     return 0;
+ }
+ 
++static int ps4http_send(PS4HttpContext* s, int64_t range_start)
++{
++    s->last_error = 0;
++    return ps4http_send_impl(s, range_start, 1);
++}
++
+ static int ps4http_open2(URLContext* h, const char* url, int flags, AVDictionary** options)
+ {
+     PS4HttpContext* s = h->priv_data;
+@@ -352,6 +538,7 @@
+     s->bytes = 0;
+     s->last_error = 0;
+     s->eof = 0;
++    s->reusable = 0;
+ 
+     ps4http_log("open enter flags=0x%x url=%.200s", flags, url);
+ 
+@@ -398,6 +585,7 @@
+ 
+     s->url = av_strdup(url);
+     s->user_agent = av_strdup(user_agent);
++    s->origin = ps4http_origin(url);
+     if (!s->url || !s->user_agent)
+     {
+         ps4http_free_context(s);
+@@ -499,9 +687,12 @@
+     if (n == 0)
+     {
+         s->eof = 1;
++        /* A complete body leaves the native connection in a reusable state;
++         * a short read keeps last_error set and the close path destroys it. */
++        s->reusable = (s->last_error == 0);
+         ps4http_log("read eof req=%d reads=%u bytes=%" PRIu64 " pos=%" PRId64
+-                    " close",
+-                    s->req, s->reads, s->bytes, s->pos);
++                    " reuse=%d",
++                    s->req, s->reads, s->bytes, s->pos, s->reusable);
+         ps4http_close_request(s);
+         return AVERROR_EOF;
+     }
+@@ -551,6 +742,7 @@
+         return AVERROR(ENOSYS);
+ 
+     ps4http_log("seek target=%" PRId64 " whence=%d pos=%" PRId64, target, whence, s->pos);
++    s->reusable = 0;
+     ps4http_close_request(s);
+     s->pos = target;
+ 

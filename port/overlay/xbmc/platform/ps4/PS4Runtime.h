@@ -8,6 +8,10 @@
 
 #pragma once
 
+#ifndef PS4_DIAG
+#define PS4_DIAG 1
+#endif
+
 /* Phase A runtime skeleton: telemetry, safety and the hybrid memory
  * allocator.  Platform init calls PS4RuntimeStart() once; the runtime does
  * not change Kodi behaviour. PS4_RUNTIME=0 disables telemetry/safety;
@@ -23,8 +27,14 @@ bool PS4RuntimeStarted();
 bool PS4RuntimeShuttingDown();
 
 /* Early boot trace: one line per init step, written with write(2) so it
- * survives a crash before Kodi's logger exists.  reset truncates the file. */
+ * survives a crash before Kodi's logger exists.  reset truncates the file.
+ * Release builds compile the call out so neither the path nor the step
+ * literals reach the artifact. */
+#if PS4_DIAG
 void PS4RuntimeBootTrace(const char* step, bool reset = false);
+#else
+inline void PS4RuntimeBootTrace(const char*, bool = false) {}
+#endif
 
 /* Log model, CPU, memory and video profile after ProbeHardwareProfileEarly(). */
 void PS4RuntimeLogProfile();
@@ -49,6 +59,9 @@ void PS4ModuleUnload(void* handle);
  * each arena block and accounts bytes to that owner even when the block is
  * freed from another thread.  Push/pop nest (Create -> CreateInstance). */
 void PS4RuntimeOwnerPush(const char* addonId);
+/* Push an already resolved owner index.  The pthread trampoline uses this to
+ * keep worker threads created inside an add-on accounted to that add-on. */
+void PS4RuntimeOwnerPushIndex(int ownerIndex);
 void PS4RuntimeOwnerPop();
 int PS4RuntimeOwnerCurrent();
 

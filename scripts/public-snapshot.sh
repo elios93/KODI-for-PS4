@@ -48,7 +48,7 @@ RSYNC_EXCLUDES=(
   --exclude='*.pkg' --exclude='*.elf' --exclude='*.bin' --exclude='*.oelf'
   --exclude='*.gp4' --exclude='*.log' --exclude='.applied'
   --exclude='*.bak' --exclude='*.orig' --exclude='*.rej'
-  --exclude='*~' --exclude='*.swp' --exclude='.DS_Store'
+  --exclude='.git/' --exclude='*~' --exclude='*.swp' --exclude='.DS_Store'
 )
 
 for d in cmake packaging ps4 port scripts tools; do
@@ -94,6 +94,11 @@ fi
 # Never ship the upstream Kodi checkout or a submodule pointer.
 rm -rf "$OUT/src" "$OUT/.gitmodules"
 [[ ! -e "$OUT/src" ]] || die "src/ leaked into the public snapshot"
+
+# Nested checkouts (LibOrbisPkg-src) can carry their own .git directory.
+if find "$OUT" -type d -name .git -print -quit | grep -q .; then
+  die "nested .git directory leaked into the public snapshot"
+fi
 
 # The diagnostic series (canaries, watchers, probes) is development-only;
 # the public release carries the release series in port/patches+overlay.

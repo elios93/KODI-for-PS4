@@ -10,6 +10,8 @@
 
 #include <cstdint>
 
+#include <sys/time.h>
+
 #include "utils/TimeUtils.h"
 
 namespace kodi::ps4
@@ -23,6 +25,20 @@ namespace kodi::ps4
 inline uint64_t NowMs()
 {
   return static_cast<uint64_t>(CurrentHostCounter() / 1000000);
+}
+
+/*! \brief Wall-clock microseconds.
+ *
+ * Release-safe timing helper for the runtime, bulk allocator and safety
+ * checks.  Diagnostic probes (PS4Perf) build on top of it, but the release
+ * package must not carry the PS4Perf symbols or the perf.log path.
+ */
+inline uint64_t NowUs()
+{
+  timeval tv = {};
+  if (gettimeofday(&tv, nullptr) != 0)
+    return 0;
+  return static_cast<uint64_t>(tv.tv_sec) * 1000000ULL + static_cast<uint64_t>(tv.tv_usec);
 }
 
 } // namespace kodi::ps4

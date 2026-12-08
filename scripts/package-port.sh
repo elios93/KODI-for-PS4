@@ -27,6 +27,13 @@ export PS4SDK="$TOOLCHAIN"
 export KODI_BUILD="$BUILD_DIR"
 export DEPS_PS4="${DEPS_PS4:-${KODI_DEPS:-/tmp/kodi-deps-ps4}}"
 export KODI_DEPS="$DEPS_PS4"
+# Runtime-only packages leave the legacy PVR built-in OFF.  A diagnostic
+# IPTV build can opt in; the add-on binary is then linked into the
+# executable and only its metadata/resources travel in the package.
+PVR_BUILTIN="${PS4_BUILTIN_PVR:-OFF}"
+# Diagnostics are ON in the dev series and OFF in the release series.  The
+# option changes the compile definitions globally, so the cache must match.
+PS4_DIAG="${PS4_DIAG:-ON}"
 
 CONTENT_ID="${CONTENT_ID:-IV0000-FGNM00012_00-KODIGNM000000000}"
 TITLE_ID="${TITLE_ID:-FGNM00012}"
@@ -98,41 +105,20 @@ elif [[ "${SKIP_PVR_BUILD:-0}" == "1" ]]; then
 fi
 
 # Runtime/slim packages do not ship emulator or add-on payloads.  Kodi's
-# add-on manager resolves add-ons; the runtime only provides the host/loader.
-# FBNeo/FB Alpha are optional test cores and must not be built for a runtime
-# package (their third-party warnings are irrelevant to the port).
-if [[ "${SLIM_PKG:-0}" == "1" && "${BUILD_GAME_ADDONS:-0}" != "1" ]]; then
-  SKIP_GAME_BUILD=1
-fi
+# add-on manager resolves add-ons; the runtime only provides the host and
+# the generic PRX loader.  Game cores are not part of this series.
 
-# game.libretro and the packaged game add-ons are linked into kodi-ps4
-# for the same reason: the PS4 SDK dlopen() is a stub.  The runtime-only
-# path is the default: if the legacy build script is absent, skip it.
-if [[ ! -x "$REPO_ROOT/scripts/build-game-libretro.sh" ]]; then
-  SKIP_GAME_BUILD=1
+# A bare `cmake -D...` loses the toolchain/SWIG/python options; rerun the
+# full configure with the same build tree.  Keep the PVR built-in optional:
+# runtime packages default to OFF, an IPTV diagnostic can set it to ON.
+cached_diag=""
+if [[ -f "$BUILD_DIR/CMakeCache.txt" ]]; then
+  cached_diag="$(sed -n 's/^PS4_DIAG:BOOL=//p' "$BUILD_DIR/CMakeCache.txt" | head -1)"
 fi
-if [[ -x "$REPO_ROOT/scripts/build-game-libretro.sh" && "${SKIP_GAME_BUILD:-0}" != "1" ]]; then
-  if ! KODI_BUILD_DIR="$BUILD_DIR" "$REPO_ROOT/scripts/build-game-libretro.sh"; then
-    if [[ "${ALLOW_MISSING_GAME:-0}" == "1" ]]; then
-      printf '\033[1;33m[warn]\033[0m game.libretro failed; the PKG will not include the game client\n' >&2
-    else
-      die "game.libretro failed; use ALLOW_MISSING_GAME=1 to package without the game client"
-    fi
-  fi
-elif [[ "${SKIP_GAME_BUILD:-0}" == "1" ]]; then
-  log "skipping game.libretro build (SKIP_GAME_BUILD=1); using staged add-ons"
-fi
-
-# Runtime-only package: do not link the legacy PVR/game built-ins.  A bare
-# `cmake -D...` loses the toolchain/SWIG/python options; rerun the full
-# configure with the same build tree.
-if [[ "${SKIP_PVR_BUILD:-0}" == "1" || "${SKIP_GAME_BUILD:-0}" == "1" ]]; then
-  pvr_opt=ON
-  game_opt=ON
-  [[ "${SKIP_PVR_BUILD:-0}" == "1" ]] && pvr_opt=OFF
-  [[ "${SKIP_GAME_BUILD:-0}" == "1" ]] && game_opt=OFF
-  log "reconfiguring CMake for runtime-only add-on link (PVR=$pvr_opt GAME=$game_opt)"
-  PS4_BUILTIN_PVR="$pvr_opt" PS4_BUILTIN_GAME="$game_opt" \
+if [[ "${SKIP_PVR_BUILD:-0}" == "1" || "$PVR_BUILTIN" == "ON" ||
+      "$PS4_DIAG" != "${cached_diag:-}" ]]; then
+  log "reconfiguring CMake (PS4_BUILTIN_PVR=$PVR_BUILTIN PS4_DIAG=$PS4_DIAG)"
+  PS4_BUILTIN_PVR="$PVR_BUILTIN" PS4_DIAG="$PS4_DIAG" \
     "$REPO_ROOT/scripts/configure-kodi-ps4.sh" "$BUILD_DIR"
 fi
 
@@ -148,20 +134,36 @@ log "4/4 packaging"
 cp "$BUILD_DIR/kodi-ps4" "$REPO_ROOT/build/kodi-core.elf"
 python3 "$REPO_ROOT/scripts/patch-absolute-relocs.py" "$REPO_ROOT/build/kodi-core.elf"
 python3 "$REPO_ROOT/scripts/patch-openssl-noadx.py" "$REPO_ROOT/build/kodi-core.elf"
-"$TOOLCHAIN/bin/linux/create-fself" \
-  -in="$REPO_ROOT/build/kodi-core.elf" \
-  -out="$REPO_ROOT/build/kodi-core.oelf" \
-  -eboot="$REPO_ROOT/build/kodi-core-eboot.bin" \
-  -paid=0x3800000000000035 \
-  -authinfo="000000000000000000000000001C004000FF000000000080000000000000000000000000000000000000008000400040000000000000008000000000000000080040FFFF000000F000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+if [[ "$PS4_DIAG" == "OFF" ]]; then
+  # These scripts need .symtab/.rela, so strip only after both patches.
+  python3 "$REPO_ROOT/scripts/patch-release-paths.py" "$REPO_ROOT/build/kodi-core.elf"
+  # Keep the matching unstripped ELF for crash symbolization; the package
+  # itself keeps .symtab (create-fself requires it) but drops debug info.
+  cp -f "$REPO_ROOT/build/kodi-core.elf" "$REPO_ROOT/build/kodi-core-unstripped.elf"
+  PS4_SYMBOL_ELF="$REPO_ROOT/build/kodi-core-unstripped.elf"
+  strip --strip-debug "$REPO_ROOT/build/kodi-core.elf"
+fi
+# Keep DT_SCE_FILENAME relative: absolute host paths must not leak into
+# the SELF (OpenOrbis-ARM64-Kit packaging note).
+(
+  cd "$REPO_ROOT"
+  "$TOOLCHAIN/bin/linux/create-fself" \
+    -in="build/kodi-core.elf" \
+    -out="build/kodi-core.oelf" \
+    -eboot="build/kodi-core-eboot.bin" \
+    -paid=0x3800000000000035 \
+    -authinfo="000000000000000000000000001C004000FF000000000080000000000000000000000000000000000000008000400040000000000000008000000000000000080040FFFF000000F000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+)
 
 EBOOT="$REPO_ROOT/build/kodi-core-eboot.bin" \
 CORE_ELF="$REPO_ROOT/build/kodi-core.elf" \
 WITH_MEDIA=1 \
 VERSION="$VERSION" \
-SFO_VERSION="${SFO_VERSION:-${VERSION%%-*}}" \
+SFO_VERSION="${SFO_VERSION:-}" \
+PS4_SYMBOL_ELF="${PS4_SYMBOL_ELF:-}" \
 KODI_BUILD="$BUILD_DIR" \
 PYTHON_LIB="${PYTHON_LIB:-${DEPS_PS4:-${HOME}/kodi-deps-ps4}/lib/python3.14}" \
+PS4_BUILTIN_PVR="$PVR_BUILTIN" \
 CONTENT_ID="$CONTENT_ID" \
 TITLE_ID="$TITLE_ID" \
 TITLE="$TITLE" \
@@ -177,6 +179,17 @@ LD_LIBRARY_PATH="$REPO_ROOT/tools/ssl-compat${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH
 VERSIONED_PKG="$OUTPUT_DIR/kodi-ps4-${VERSION}.pkg"
 cp "$PKG" "$VERSIONED_PKG"
 "${SHA256[@]}" "$PKG" "$VERSIONED_PKG"
+
+# Diagnostic/release gate.  A release build (PS4_DIAG=OFF) must pass the
+# audit; the dev build keeps the report so the probes it carries are visible.
+[[ "$PS4_DIAG" == "OFF" ]] && RELEASE_AUDIT_STRICT=1
+if [[ -x "$REPO_ROOT/scripts/release-audit.sh" ]]; then
+  if [[ "${RELEASE_AUDIT_STRICT:-0}" == "1" ]]; then
+    "$REPO_ROOT/scripts/release-audit.sh"
+  else
+    "$REPO_ROOT/scripts/release-audit.sh" --report || true
+  fi
+fi
 
 log "next: upload and verify on console"
 printf '  CONSOLE=<ip> REMOTE_DIR=/data/pkg ./scripts/console-pkg.sh push %s kodi-ps4-%s.pkg\n' "$VERSIONED_PKG" "$VERSION"

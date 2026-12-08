@@ -36,7 +36,15 @@ VERSION="${VERSION:-0.0.1}"
 # Release names may carry a pre-release suffix (0.1.3-alpha1), but the
 # console's param.sfo APP_VER/VERSION fields are Utf8 with maxsize 8.  Use
 # SFO_VERSION for the short form; the full VERSION still names the PKG.
-SFO_VERSION="${SFO_VERSION:-${VERSION%%-*}}"
+# Long source labels do not fit in param.sfo (8 chars).  Keep the public
+# alpha naming convention: 0.1.5-alpha-1 -> 0.1.5a1.
+if [[ -z "${SFO_VERSION:-}" ]]; then
+  if [[ "$VERSION" =~ ^([0-9]+\.[0-9]+\.[0-9]+)-alpha-([0-9]+)$ ]]; then
+    SFO_VERSION="${BASH_REMATCH[1]}a${BASH_REMATCH[2]}"
+  else
+    SFO_VERSION="${VERSION%%-*}"
+  fi
+fi
 CATEGORY="${CATEGORY:-gd}"
 
 # param.sfo stores APP_VER/VERSION as Utf8 with maxsize 8.  The SDK tool
@@ -90,16 +98,27 @@ if [[ "${WITH_MEDIA:-1}" == "1" ]]; then
     exit 1
   fi
 
+  # The build tree can keep a pvr.iptvsimple from an earlier diagnostic
+  # build.  A runtime package with the built-in OFF must not stage it,
+  # regardless of SLIM_PKG.
+  if [[ "${PS4_BUILTIN_PVR:-0}" != "1" && "${PS4_BUILTIN_PVR:-0}" != "ON" ]]; then
+    rm -rf "$STAGE/media/kodi/addons/pvr.iptvsimple"
+  fi
+
   # Slim packages drop the add-on .a placeholders.  The real code is linked
   # into Kodi; the archives only exist so the build tree can link them, and
   # the game add-on .a alone is ~159 MB.  No games in a vanilla Kodi package.
   if [[ "${SLIM_PKG:-0}" == "1" ]]; then
     find "$STAGE/media/kodi/addons" -type f -name '*.a' -delete 2>/dev/null || true
-    rm -rf "$STAGE/media/kodi/addons/game.libretro" \
-           "$STAGE/media/kodi/addons/game.libretro.fbneo" \
-           "$STAGE/media/kodi/addons/game.libretro.fbalpha2012-neogeo" \
-           "$STAGE/media/kodi/addons/pvr.iptvsimple"
-    echo "Static add-on archives/game/PVR payloads removed (slim package)"
+    if [[ "${PS4_BUILTIN_PVR:-0}" == "1" || "${PS4_BUILTIN_PVR:-0}" == "ON" ]]; then
+      # The PVR code is linked into kodi-ps4; the package only needs the
+      # add-on metadata, settings and language resources.
+      rm -f "$STAGE/media/kodi/addons/pvr.iptvsimple/pvr.iptvsimple.so"
+      echo "PVR metadata kept (built-in), .so removed"
+    else
+      rm -rf "$STAGE/media/kodi/addons/pvr.iptvsimple"
+      echo "Static add-on archives/PVR payload removed (slim package)"
+    fi
   fi
 
   # Python is linked statically; ship its standard library at the prefix that
@@ -118,6 +137,18 @@ if [[ "${WITH_MEDIA:-1}" == "1" ]]; then
         "$STAGE/media/kodi/system/python/lib/python3.14/sitecustomize.py"
     fi
     echo "Python stdlib: $(du -sh "$STAGE/media/kodi/system/python/lib/python3.14" | cut -f1)"
+    # Also ship a zip so the runtime can extract the stdlib through Kodi's
+    # VFS when app0 does not expose the directory tree to POSIX/CPython.
+    python3 - "$STAGE/media/kodi/system/python/lib/python3.14" "$STAGE/media/kodi/system/python314.zip" <<'PY'
+import os, sys, zipfile
+root, out = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
+    for dirpath, _, names in os.walk(root):
+        for name in sorted(names):
+            full = os.path.join(dirpath, name)
+            z.write(full, os.path.relpath(full, root))
+print(f"Python zip: {out}")
+PY
   fi
   # Slim packages drop the CPython test suite and developer-only modules.
   # They are never imported by Kodi add-ons and each file/directory costs a
@@ -251,6 +282,17 @@ fi
 # Never package user data, credentials or a concrete console configuration.
 "$ROOT_DIR/scripts/privacy-check.sh" "$STAGE"
 
+# Package/runtime contract: slim layout, no provider payload, and built-in
+# add-ons represented by metadata/resources only.  This keeps the runtime
+# independent from any specific skin, provider or loadable library.
+if [[ -x "$ROOT_DIR/scripts/check-package-contract.py" ]]; then
+  python3 "$ROOT_DIR/scripts/check-package-contract.py" \
+    --stage "$STAGE" \
+    --elf "$CORE_ELF" \
+    --expect-pvr "${PS4_BUILTIN_PVR:-OFF}" \
+    --slim "${SLIM_PKG:-0}"
+fi
+
 GP4="$STAGE/kodi-core.gp4"
 export OO_PS4_TOOLCHAIN="$PS4SDK"
 # The SDK tool only accepts a flat list of files, the Kodi resources need
@@ -268,10 +310,11 @@ PKG_FILE="$OUTPUT_DIR/${CONTENT_ID}.pkg"
 # old packages kept no ELF and the 0.1.3b crash had to be reconstructed from
 # the PKG.  dist/ remains code-only; build/symbols is host-only and ignored.
 SYMBOLS_DIR="${KODI_SYMBOLS_DIR:-$ROOT_DIR/build/symbols}"
-if [[ -f "$CORE_ELF" ]]; then
+SYMBOL_SOURCE="${PS4_SYMBOL_ELF:-$CORE_ELF}"
+if [[ -f "$SYMBOL_SOURCE" ]]; then
   mkdir -p "$SYMBOLS_DIR"
   SYMBOL_ELF="$SYMBOLS_DIR/kodi-core-${VERSION}.elf"
-  if cp -f "$CORE_ELF" "$SYMBOL_ELF"; then
+  if cp -f "$SYMBOL_SOURCE" "$SYMBOL_ELF"; then
     if command -v nm >/dev/null 2>&1; then
       nm -n -C "$SYMBOL_ELF" > "$SYMBOLS_DIR/kodi-core-${VERSION}.nm" || true
     fi

@@ -1,15 +1,20 @@
 # Release process — Kodi PS4
 
-**Updated:** 2026-12-03
+**Updated:** 2026-12-07
 
-The source version is stored in `VERSION`. `0.1.4a` is the official
+The source version is stored in `VERSION`. `0.1.4a` is the published
 runtime environment release; the PS4 `APP_VER`/`VERSION` in `param.sfo`
-uses the same short label. `0.1.4b`, `0.1.4c`, … are diagnostic builds
-and are not published as releases.
+uses the same short label. `0.1.5-alpha-1` is the current source snapshot
+(code only); the planned binary label is `0.1.5a1` (not built). The
+latest validated local candidate is `0.1.4ay`, **not published**.
+Publication is pending the second-add-on matrix and the slim release
+package.
 
 | Source release | Binary `APP_VER` | Tag |
 |---|---|---|
 | `0.1.4a` | `0.1.4a` | `v0.1.4a` |
+| `0.1.4ay` | `0.1.4ay` | none (validated candidate, not published) |
+| `0.1.5-alpha-1` | `0.1.5a1` (planned) | `v0.1.5-alpha-1` (source snapshot) |
 
 The GitHub release contains **only port code**. Never attach PKGs,
 binaries, logs, databases, playlists, artwork, console captures or user
@@ -19,17 +24,16 @@ data.
 
 | Version | Role | Build |
 |---|---|---|
-| `0.1.4a` | Official runtime environment | 2026-12-03 18:19 |
-| `0.1.4b` | Diagnostic: PRX/SPRX + SoLoader | 2026-12-03 17:55 |
-| `0.1.4c` | Diagnostic: add-on ABI + 100 cycles | 2026-12-03 18:02 |
-| `0.1.4d` | Diagnostic: RT-06 (planned) | — |
+| `0.1.4a` | Published runtime environment | 2026-12-03 |
+| `0.1.4b`–`0.1.4u` | Diagnostic cuts | 2026-12-03 |
+| `0.1.4v` | Validated local candidate, not published | 2026-12-04 |
+| `0.1.4w` | Installed; runtime debt/PRX validated; not published | 2026-12-04 |
+| `0.1.4ay` | Validated local candidate, not published | 2026-12-07 |
+| `0.1.5-alpha-1` | Source snapshot; binary `0.1.5a1` planned | 2026-12-07 |
 
-The version order is authoritative: `a` < `b` < `c` < `d`. The official
-`a` was rebuilt clean **after** `b`/`c`, so its file date is newer; that
-does not make it a later version. `0.1.4-alpha-1` is a historical
-pre-release; `0.1.4d1`/`d2` were invalid labels and are not part of the
-sequence. The installed `c` is a diagnostic: delete it before installing
-the official `a`.
+The version order is authoritative. `0.1.4-alpha-1` is a historical
+pre-release; `0.1.4d1`/`d2` were invalid labels. The runtime package is
+runtime-only: no static PVR, no game cores and no per-add-on patches.
 
 ## 1. Prepare
 
@@ -38,50 +42,38 @@ the official `a`.
 # or edit VERSION and CHANGELOG.md
 ```
 
-Keep the entry short and user-facing. Do not include console addresses,
-user paths or provider URLs.
-
 ## 2. Build and test
 
-```bash
-./build.sh --all
-```
+Build the PKG, install it on the test console, exercise the changed area
+and keep the logs. Do not continue if the PKG does not boot or if a new
+coredump appears.
 
-The PKG is written to `dist/`. Require 0 errors and 0 warnings. Install
-it on a PS4, exercise the changed area and keep the logs. Do not continue
-if the package does not boot or if a new coredump appears.
+## 3. Commit and tag
 
-## 3. Public snapshot
+Commit the version and changelog in the development tree, generate the
+public snapshot, then commit it on the public branch. Create the
+annotated tag `v<version>` on the public snapshot commit; do not tag the
+development tree.
 
-```bash
-./scripts/public-snapshot.sh
-```
+## 4. Publish to GitHub
 
-The snapshot excludes `src/`, `build/`, `dist/`, `docs/sessions/`,
-console logs, coredumps and local toolchains. It uses the English public
-documentation and a privacy-reviewed link set.
-
-## 4. Validate privacy
+The GitHub repository receives only the public code snapshot. Generate
+it from the development tree:
 
 ```bash
-./scripts/privacy-check.sh
+./scripts/public-snapshot.sh /tmp/kodi-public
+./scripts/privacy-check.sh /tmp/kodi-public/port /tmp/kodi-public/packaging
 ```
 
-The public tree must contain no private IP/MAC addresses, user paths,
-credentials, playlists, EPG data, logs or binaries. A single match blocks
-the release.
+Commit the snapshot on a public release branch, create the annotated tag
+`v<version>` on that commit and push the branch and tag. `main` is the
+public snapshot branch; never push the development tree (with sessions,
+logs or console notes) over it.
 
-## 5. Commit, tag and publish
+## 5. Privacy checklist
 
-```bash
-git add VERSION CHANGELOG.md
-git commit -m "release: v<version>"
-./build.sh --tag
-./build.sh --push --validated
-```
-
-`--validated` is the explicit confirmation that the PKG was tested on
-console. Publish only code; distribute the PKG through the package
-channel and record its SHA-256 in `CHANGELOG.md`.
-
-See [`PACKAGING-POLICY.md`](PACKAGING-POLICY.md) and `PRIVACY.md`.
+- `scripts/privacy-check.sh` passes.
+- The PKG contains no `userdata`, add-on data, logs, databases, keys or
+  private IP/MAC addresses.
+- The release notes contain no personal data or console identifiers.
+- No secrets or tokens are committed.

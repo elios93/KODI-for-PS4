@@ -1369,6 +1369,13 @@ else
   ok "sys/sysctl.h stub up to date"
 fi
 
+# The dependency .pc/CMake files bake in three native libs that are never
+# referenced (and are dropped by --as-needed).  Trim them so
+# check-ps4-native-libs.py --strict can pass and the link line stays clean.
+if [[ -f "$REPO_ROOT/scripts/trim-ps4-dep-link-flags.py" ]]; then
+  python3 "$REPO_ROOT/scripts/trim-ps4-dep-link-flags.py" "$DEPS_PS4" || true
+fi
+
 echo
 ok "M1 build environment ready"
 cat <<EOF
