@@ -16,6 +16,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+
       - name: Prepare environment
         run: |
           sudo apt-get update
@@ -25,12 +26,18 @@ jobs:
             python3 python3-dev pkg-config \
             autoconf automake libtool \
             bison flex gperf nasm meson \
-            glslc libpcre2-dev libssl-dev zlib1g-dev
+            glslc libpcre2-dev libssl-dev zlib1g-dev \
+            liblzo2-dev libpng-dev libjpeg-dev \
+            libgif-dev libfreetype6-dev \
+            libtinyxml2-dev libexpat1-dev \
+            libxml2-dev libsqlite3-dev \
+            liblzma-dev libbz2-dev
 
           chmod +x scripts/*.sh
           df -h
           free -h
           clang --version
+
 
       - name: Download Kodi source
         run: |
