@@ -53,46 +53,45 @@ jobs:
           python3 scripts/test-runtime-contracts.py --require-kodi
           
 
+
       - name: Install OpenOrbis SDK
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$HOME/ps4sdk"
 
-          echo "Available release assets:"
-          gh release view v0.5.4 \
-            --repo OpenOrbis/OpenOrbis-PS4-Toolchain \
-            --json assets --jq '.assets[].name'
-
-          ASSET=$(gh release view v0.5.4 \
-            --repo OpenOrbis/OpenOrbis-PS4-Toolchain \
-            --json assets --jq '.assets[].name' \
-            | grep -i linux | head -n 1)
-
-          test -n "$ASSET"
-
-          echo "Downloading $ASSET"
-
           gh release download v0.5.4 \
             --repo OpenOrbis/OpenOrbis-PS4-Toolchain \
-            --pattern "$ASSET" \
+            --pattern 'toolchain-llvm-18.tar.gz' \
             --dir /tmp/openorbis
 
-          for archive in /tmp/openorbis/*; do
-            tar -xf "$archive" -C "$HOME/ps4sdk"
-          done
+          tar -xzf /tmp/openorbis/toolchain-llvm-18.tar.gz \
+            -C "$HOME/ps4sdk"
+
+          echo "Checking SDK structure:"
+          ls -la "$HOME/ps4sdk"
 
           SDK_HEADER=$(find "$HOME/ps4sdk" \
             -path '*/include/orbis/libkernel.h' \
             -print -quit)
 
-          test -n "$SDK_HEADER"
+          if [ -z "$SDK_HEADER" ]; then
+            echo "ERROR: SDK header not found"
+            find "$HOME/ps4sdk" -maxdepth 3 -type d
+            exit 1
+          fi
+
           SDK="${SDK_HEADER%/include/orbis/libkernel.h}"
 
+          echo "SDK found at: $SDK"
           echo "PS4SDK=$SDK" >> "$GITHUB_ENV"
           echo "OO_PS4_TOOLCHAIN=$SDK" >> "$GITHUB_ENV"
           echo "DEPS_PS4=$HOME/kodi-deps-ps4" >> "$GITHUB_ENV"
 
           ls -la "$SDK"
           ls -la "$SDK/bin/linux"
+
+      - name: Build PS4 dependencies
+        run: |
+          ./scripts/setup-m1-deps.sh
 
