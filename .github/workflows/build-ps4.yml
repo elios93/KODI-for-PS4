@@ -230,12 +230,24 @@ jobs:
             build/kodi-ps4/CMakeCache.txt
 
 
+
+      - name: Build FFmpeg for PS4
+        run: |
+          set -o pipefail
+
+          cmake --build build/kodi-ps4 \
+            --target build-ffmpeg \
+            --parallel 1 \
+            --verbose 2>&1 | tee ffmpeg-build.log
+
       - name: Build Kodi for PS4
         env:
           JOBS: '2'
           SKIP_UPSTREAM_CHECK: '1'
         run: |
-          ./scripts/build-kodi-ps4.sh
+          set -o pipefail
+
+          ./scripts/build-kodi-ps4.sh 2>&1 | tee kodi-build.log
 
 
       - name: Upload dependency logs
@@ -250,15 +262,24 @@ jobs:
             /tmp/*-ps4-build/build/CMakeFiles/CMakeConfigureLog.yaml
           if-no-files-found: ignore
 
-          
+
       - name: Upload Kodi build logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: kodi-build-logs
           path: |
+            ffmpeg-build.log
+            kodi-build.log
             build/kodi-ps4/CMakeCache.txt
             build/kodi-ps4/CMakeFiles/CMakeConfigureLog.yaml
             build/kodi-ps4/**/*.log
+            build/kodi-ps4/**/config.log
+            build/kodi-ps4/**/config.mak
+            build/kodi-ps4/**/CMakeCache.txt
+            build/kodi-ps4/**/*-cfgcmd.txt
+            build/kodi-ps4/**/*-configure*.cmake
+            build/kodi-ps4/**/*-configure*.txt
           if-no-files-found: ignore
+
 
