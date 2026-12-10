@@ -1,0 +1,53 @@
+
+name: Build Kodi PS4
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare environment
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential git curl wget unzip \
+            clang lld cmake ninja-build \
+            python3 python3-dev pkg-config \
+            autoconf automake libtool \
+            bison flex gperf nasm meson \
+            glslc libpcre2-dev libssl-dev zlib1g-dev
+
+          chmod +x scripts/*.sh
+          df -h
+          free -h
+          clang --version
+
+      - name: Download Kodi source
+        run: |
+          mkdir -p src
+          git clone --depth 1 --branch 22.0rc2-Piers \
+            https://github.com/xbmc/xbmc.git src/kodi
+
+          git -C src/kodi config user.name "Kodi PS4 CI"
+          git -C src/kodi config user.email "ci@localhost"
+
+      - name: Apply PS4 patches
+        run: |
+          export KODI_DIR="$PWD/src/kodi"
+          export PORT_DIR="$PWD/port"
+          ./scripts/kodi-port.sh apply
+          ./scripts/kodi-port.sh check
+
+      - name: Verify runtime contracts
+        run: |
+          python3 scripts/test-runtime-contracts.py --require-kodi
