@@ -92,10 +92,19 @@ jobs:
           ls -la "$SDK/bin/linux"
 
 
+
       - name: Build PS4 dependencies
         run: |
           mkdir -p "$HOME/kodi-build-deps"
           mkdir -p "$DEPS_PS4"
-          ./scripts/setup-m1-deps.sh
 
+          sed -i \
+            's|https://mirrors.kodi.tv/build-deps/sources/|https://mirrors.xbmc.org/build-deps/sources/|g' \
+            scripts/setup-m1-deps.sh
+
+          sed -i \
+            's/curl -L --fail/curl -L --fail --connect-timeout 15 --max-time 180 --retry 2/g' \
+            scripts/setup-m1-deps.sh
+
+          ./scripts/setup-m1-deps.sh
 
