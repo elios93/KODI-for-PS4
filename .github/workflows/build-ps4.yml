@@ -52,15 +52,30 @@ jobs:
         run: |
           python3 scripts/test-runtime-contracts.py --require-kodi
           
+
       - name: Install OpenOrbis SDK
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$HOME/ps4sdk"
 
+          echo "Available release assets:"
+          gh release view v0.5.4 \
+            --repo OpenOrbis/OpenOrbis-PS4-Toolchain \
+            --json assets --jq '.assets[].name'
+
+          ASSET=$(gh release view v0.5.4 \
+            --repo OpenOrbis/OpenOrbis-PS4-Toolchain \
+            --json assets --jq '.assets[].name' \
+            | grep -i linux | head -n 1)
+
+          test -n "$ASSET"
+
+          echo "Downloading $ASSET"
+
           gh release download v0.5.4 \
             --repo OpenOrbis/OpenOrbis-PS4-Toolchain \
-            --pattern '*linux*' \
+            --pattern "$ASSET" \
             --dir /tmp/openorbis
 
           for archive in /tmp/openorbis/*; do
@@ -80,8 +95,4 @@ jobs:
 
           ls -la "$SDK"
           ls -la "$SDK/bin/linux"
-
-      - name: Build PS4 dependencies
-        run: |
-          ./scripts/setup-m1-deps.sh
 
