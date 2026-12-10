@@ -223,6 +223,8 @@ jobs:
           sed -i \
             's|https://mirrors.kodi.tv|https://mirrors.xbmc.org|g' \
             src/kodi/CMakeLists.txt
+            cp -v port/overlay/tools/depends/target/ffmpeg/*.patch \
+  src/kodi/tools/depends/target/ffmpeg/
 
           ./scripts/configure-kodi-ps4.sh
 
@@ -231,14 +233,34 @@ jobs:
 
 
 
+
       - name: Build FFmpeg for PS4
         run: |
           set -o pipefail
+
+          PATCH="020-ffmpeg-all-ps4-http-pool.patch"
+          OVERLAY="port/overlay/tools/depends/target/ffmpeg"
+          TARGET="src/kodi/tools/depends/target/ffmpeg"
+
+          test -s "$OVERLAY/$PATCH"
+          cp -v "$OVERLAY/$PATCH" "$TARGET/$PATCH"
+
+          # Ensure the missing patch is copied after extraction
+          cmake --build build/kodi-ps4 \
+            --target build-ffmpeg-download \
+            --parallel 1 2>/dev/null || true
+
+          FFMPEG_SRC="build/kodi-ps4/build/build-ffmpeg/src/build-ffmpeg"
+
+          if [ -d "$FFMPEG_SRC" ]; then
+            cp -v "$OVERLAY/$PATCH" "$FFMPEG_SRC/$PATCH"
+          fi
 
           cmake --build build/kodi-ps4 \
             --target build-ffmpeg \
             --parallel 1 \
             --verbose 2>&1 | tee ffmpeg-build.log
+
 
       - name: Build Kodi for PS4
         env:
