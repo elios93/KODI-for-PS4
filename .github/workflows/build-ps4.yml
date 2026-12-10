@@ -100,6 +100,7 @@ jobs:
 
 
 
+
       - name: Build PS4 dependencies
         run: |
           mkdir -p "$HOME/kodi-build-deps"
@@ -113,5 +114,8 @@ jobs:
             's/curl -L --fail/curl -L --fail --connect-timeout 15 --max-time 180 --retry 2/g' \
             scripts/setup-m1-deps.sh
 
-          ./scripts/setup-m1-deps.sh
+          # Avoid executable linking during cross-compiler tests
+          sed -i '1i set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)' \
+            cmake/ps4sdk-direct.cmake
 
+          ./scripts/setup-m1-deps.sh
