@@ -60,6 +60,17 @@ jobs:
           python3 scripts/test-runtime-contracts.py --require-kodi
           
 
+      - name: Cache PS4 dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/kodi-deps-ps4
+            ~/kodi-build-deps
+            /tmp/kodi-ps4/swig-install
+          key: kodi-ps4-deps-v1-${{ runner.os }}-${{ hashFiles('scripts/setup-m1-deps.sh', 'scripts/build-python-ps4.sh', 'cmake/ps4sdk-direct.cmake', '.github/workflows/build-ps4.yml') }}
+          restore-keys: |
+            kodi-ps4-deps-v1-${{ runner.os }}-
+
 
       - name: Install OpenOrbis SDK
         env:
@@ -146,6 +157,22 @@ jobs:
 
           ./scripts/setup-m1-deps.sh
 
+
+      - name: Build Python for PS4
+        run: |
+          ./scripts/build-python-ps4.sh
+          test -f "$DEPS_PS4/lib/libpython3.14.a"
+          test -f "$DEPS_PS4/include/python3.14/Python.h"
+
+      - name: Build SWIG
+        run: |
+          ./scripts/setup-swig.sh
+          echo "/tmp/kodi-ps4/swig-install/bin" >> "$GITHUB_PATH"
+
+      - name: Setup PS4 shader compiler
+        run: |
+          ./scripts/setup-psbc.sh
+          ./scripts/ensure-build-deps.sh
 
 
       - name: Upload dependency logs
