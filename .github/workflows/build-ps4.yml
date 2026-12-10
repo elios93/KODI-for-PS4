@@ -210,14 +210,25 @@ jobs:
           test -f tools/gnm-engine/glshim/libglshim.a
           test -f "$HOME/kodi-build-deps/opengnm/libopengnm.a"
 
+
       - name: Configure Kodi for PS4
         env:
           PS4_DIAG: 'ON'
         run: |
+          sudo apt-get install -y libtool-bin
+
+          libtool --version
+
+          # Use the alternative Kodi download mirror
+          sed -i \
+            's|https://mirrors.kodi.tv|https://mirrors.xbmc.org|g' \
+            src/kodi/CMakeLists.txt
+
           ./scripts/configure-kodi-ps4.sh
 
           grep '^ENABLE_PYTHON:BOOL=ON' \
             build/kodi-ps4/CMakeCache.txt
+
 
       - name: Build Kodi for PS4
         env:
