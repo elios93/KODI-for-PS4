@@ -164,11 +164,21 @@ jobs:
         with:
           python-version: '3.14'
 
+
       - name: Build Python for PS4
         run: |
+          sudo apt-get install -y llvm-18 llvm-18-dev
+
+          export PATH="/usr/lib/llvm-18/bin:$PATH"
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+
           export HOST_PYTHON="$(command -v python3.14)"
-          echo "Host Python: $HOST_PYTHON"
+
+          # Verify build tools
           "$HOST_PYTHON" --version
+          llvm-ar --version
+          llvm-ranlib --version
+          clang --version
 
           ./scripts/build-python-ps4.sh
 
