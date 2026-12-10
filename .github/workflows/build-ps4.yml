@@ -201,6 +201,32 @@ jobs:
           ./scripts/ensure-build-deps.sh
 
 
+      - name: Build PS4 graphics engine
+        run: |
+          make -C tools/gnm-engine/glshim \
+            OPENGNM_PATH="$HOME/kodi-build-deps/opengnm" \
+            FREEGNM_PATH="$HOME/kodi-build-deps/freegnm"
+
+          test -f tools/gnm-engine/glshim/libglshim.a
+          test -f "$HOME/kodi-build-deps/opengnm/libopengnm.a"
+
+      - name: Configure Kodi for PS4
+        env:
+          PS4_DIAG: 'ON'
+        run: |
+          ./scripts/configure-kodi-ps4.sh
+
+          grep '^ENABLE_PYTHON:BOOL=ON' \
+            build/kodi-ps4/CMakeCache.txt
+
+      - name: Build Kodi for PS4
+        env:
+          JOBS: '2'
+          SKIP_UPSTREAM_CHECK: '1'
+        run: |
+          ./scripts/build-kodi-ps4.sh
+
+
       - name: Upload dependency logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -212,3 +238,16 @@ jobs:
             /tmp/*-ps4-build/build/lib/curl_config.h
             /tmp/*-ps4-build/build/CMakeFiles/CMakeConfigureLog.yaml
           if-no-files-found: ignore
+
+          
+      - name: Upload Kodi build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kodi-build-logs
+          path: |
+            build/kodi-ps4/CMakeCache.txt
+            build/kodi-ps4/CMakeFiles/CMakeConfigureLog.yaml
+            build/kodi-ps4/**/*.log
+          if-no-files-found: ignore
+
