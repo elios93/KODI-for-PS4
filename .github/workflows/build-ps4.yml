@@ -224,7 +224,7 @@ jobs:
             's|https://mirrors.kodi.tv|https://mirrors.xbmc.org|g' \
             src/kodi/CMakeLists.txt
             cp -v port/overlay/tools/depends/target/ffmpeg/*.patch \
-  src/kodi/tools/depends/target/ffmpeg/
+            src/kodi/tools/depends/target/ffmpeg/
 
           ./scripts/configure-kodi-ps4.sh
 
