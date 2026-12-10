@@ -190,8 +190,13 @@ jobs:
           ./scripts/setup-swig.sh
           echo "/tmp/kodi-ps4/swig-install/bin" >> "$GITHUB_PATH"
 
+     
       - name: Setup PS4 shader compiler
         run: |
+          python3 -m pip install mako markupsafe pyyaml
+
+          python3 -c "import mako; print(mako.__version__)"
+
           ./scripts/setup-psbc.sh
           ./scripts/ensure-build-deps.sh
 
