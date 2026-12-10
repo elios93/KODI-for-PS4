@@ -102,11 +102,13 @@ jobs:
 
 
 
+
       - name: Build PS4 dependencies
         run: |
           mkdir -p "$HOME/kodi-build-deps"
           mkdir -p "$DEPS_PS4"
 
+          # Use alternative Kodi mirror
           sed -i \
             's|https://mirrors.kodi.tv/build-deps/sources/|https://mirrors.xbmc.org/build-deps/sources/|g' \
             scripts/setup-m1-deps.sh
@@ -115,14 +117,35 @@ jobs:
             's/curl -L --fail/curl -L --fail --connect-timeout 15 --max-time 180 --retry 2/g' \
             scripts/setup-m1-deps.sh
 
-          sed -i '1i set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)' \
-            cmake/ps4sdk-direct.cmake
+          # Fix premature dependency linking
+          python3 - <<'PY'
+          from pathlib import Path
 
-          # Fix libcurl PS4 socket detection
-          sed -i '/-DENABLE_IPV6=OFF/i\    -DHAVE_RECV=1 \\\n    -DHAVE_SEND=1 \\' \
-            scripts/setup-m1-deps.sh
+          p = Path("cmake/ps4sdk-direct.cmake")
+          s = p.read_text()
+
+          assert s.count("SceLncUtil lzma ssl crypto)") == 2
+
+          s = s.replace(
+              "SceLncUtil lzma ssl crypto)",
+              "SceLncUtil)"
+          )
+
+          s += """
+          # Link optional dependencies only when available
+          foreach(dep IN ITEMS lzma ssl crypto)
+            if(EXISTS "${DEPS_PS4}/lib/lib${dep}.a")
+              link_libraries("${DEPS_PS4}/lib/lib${dep}.a")
+            endif()
+          endforeach()
+          """
+
+          p.write_text(s)
+          print("PS4 toolchain patched successfully")
+          PY
 
           ./scripts/setup-m1-deps.sh
+
 
 
       - name: Upload dependency logs
