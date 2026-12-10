@@ -51,3 +51,37 @@ jobs:
       - name: Verify runtime contracts
         run: |
           python3 scripts/test-runtime-contracts.py --require-kodi
+          
+      - name: Install OpenOrbis SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$HOME/ps4sdk"
+
+          gh release download v0.5.4 \
+            --repo OpenOrbis/OpenOrbis-PS4-Toolchain \
+            --pattern '*linux*' \
+            --dir /tmp/openorbis
+
+          for archive in /tmp/openorbis/*; do
+            tar -xf "$archive" -C "$HOME/ps4sdk"
+          done
+
+          SDK_HEADER=$(find "$HOME/ps4sdk" \
+            -path '*/include/orbis/libkernel.h' \
+            -print -quit)
+
+          test -n "$SDK_HEADER"
+          SDK="${SDK_HEADER%/include/orbis/libkernel.h}"
+
+          echo "PS4SDK=$SDK" >> "$GITHUB_ENV"
+          echo "OO_PS4_TOOLCHAIN=$SDK" >> "$GITHUB_ENV"
+          echo "DEPS_PS4=$HOME/kodi-deps-ps4" >> "$GITHUB_ENV"
+
+          ls -la "$SDK"
+          ls -la "$SDK/bin/linux"
+
+      - name: Build PS4 dependencies
+        run: |
+          ./scripts/setup-m1-deps.sh
+
