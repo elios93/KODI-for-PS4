@@ -158,9 +158,20 @@ jobs:
           ./scripts/setup-m1-deps.sh
 
 
+
+      - name: Install host Python 3.14
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+
       - name: Build Python for PS4
         run: |
+          export HOST_PYTHON="$(command -v python3.14)"
+          echo "Host Python: $HOST_PYTHON"
+          "$HOST_PYTHON" --version
+
           ./scripts/build-python-ps4.sh
+
           test -f "$DEPS_PS4/lib/libpython3.14.a"
           test -f "$DEPS_PS4/include/python3.14/Python.h"
 
