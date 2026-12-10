@@ -91,7 +91,11 @@ jobs:
           ls -la "$SDK"
           ls -la "$SDK/bin/linux"
 
+
       - name: Build PS4 dependencies
         run: |
+          mkdir -p "$HOME/kodi-build-deps"
+          mkdir -p "$DEPS_PS4"
           ./scripts/setup-m1-deps.sh
+
 
