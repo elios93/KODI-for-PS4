@@ -31,7 +31,7 @@ jobs:
             python3 python3-dev pkg-config \
             autoconf automake libtool libtool-bin \
             bison flex gperf nasm meson \
-            glslc glslang-tools libpcre2-dev libssl-dev zlib1g-dev \
+            glslc glslang-tools libgles-dev libpcre2-dev libssl-dev zlib1g-dev \
             liblzo2-dev libpng-dev libjpeg-dev \
             libgif-dev libfreetype6-dev \
             libtinyxml2-dev libexpat1-dev \
@@ -207,6 +207,13 @@ jobs:
           PY
 
           ./scripts/setup-m1-deps.sh
+
+          # Kodi's PS4 OpenGLES target requires the staged Khronos headers.
+          ps4_headers="${PS4_INCLUDE_COPY:-$HOME/kodi-build-deps/ps4sdk-include-copy}"
+          if [[ ! -s "$ps4_headers/GLES3/gl3.h" || ! -s "$ps4_headers/GLES3/gl3platform.h" ]]; then
+            echo "::error::GLES3 headers were not staged in $ps4_headers/GLES3"
+            exit 1
+          fi
 
           # Detect host libc references before FFmpeg runs its OpenSSL probe.
           openssl_symbols="$RUNNER_TEMP/ps4-openssl-undefined.txt"
