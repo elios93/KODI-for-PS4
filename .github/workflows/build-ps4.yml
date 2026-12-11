@@ -260,6 +260,10 @@ jobs:
           # Keep the working mirror without editing the applied Kodi tree.
           if(CMAKE_PROJECT_NAME STREQUAL "kodi")
             set(KODI_MIRROR "https://mirrors.xbmc.org" CACHE STRING "Kodi dependency mirror")
+          elseif(CMAKE_PROJECT_NAME STREQUAL "ffmpeg")
+            # FFmpeg uses raw clang for its configure link tests.
+            string(APPEND CMAKE_EXE_LINKER_FLAGS
+              " --target=${CMAKE_C_COMPILER_TARGET} --sysroot=${PS4SDK}")
           endif()
           """
 
@@ -418,6 +422,7 @@ jobs:
             shader-build.log
             kodi-build.log
             build/kodi-ps4/CMakeCache.txt
+            build/kodi-ps4/CMakeFiles/kodi.dir/link.txt
             build/kodi-ps4/CMakeFiles/CMakeConfigureLog.yaml
             build/kodi-ps4/**/*.log
             build/kodi-ps4/**/config.log
