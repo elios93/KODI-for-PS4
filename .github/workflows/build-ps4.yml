@@ -1,3 +1,259 @@
+name: Build Kodi PS4
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      PS4_DIAG: 'ON'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+
+      - name: Prepare environment
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential git curl wget unzip \
+            clang lld cmake ninja-build \
+            python3 python3-dev pkg-config \
+            autoconf automake libtool libtool-bin \
+            bison flex gperf nasm meson \
+            glslc libpcre2-dev libssl-dev zlib1g-dev \
+            liblzo2-dev libpng-dev libjpeg-dev \
+            libgif-dev libfreetype6-dev \
+            libtinyxml2-dev libexpat1-dev \
+            libxml2-dev libsqlite3-dev \
+            liblzma-dev libbz2-dev
+
+          chmod +x scripts/*.sh
+          df -h
+          free -h
+          clang --version
+
+
+      - name: Download Kodi source
+        run: |
+          mkdir -p src
+          git clone --depth 1 --branch 22.0rc2-Piers \
+            https://github.com/xbmc/xbmc.git src/kodi
+
+          git -C src/kodi config user.name "Kodi PS4 CI"
+          git -C src/kodi config user.email "ci@localhost"
+
+      - name: Apply PS4 patches
+        run: |
+          # Include the CI fix in the series that apply, check and packaging use.
+          PORT_DIR="$(mktemp -d "$RUNNER_TEMP/kodi-port.XXXXXX")"
+          export PORT_DIR
+          cp -a port/. "$PORT_DIR/"
+
+          fix=ci-ffmpeg-020-work-in-progress.patch
+          cat > "$PORT_DIR/patches/$fix" <<'PATCH'
+          diff --git a/cmake/modules/FindFFMPEG.cmake b/cmake/modules/FindFFMPEG.cmake
+          --- a/cmake/modules/FindFFMPEG.cmake
+          +++ b/cmake/modules/FindFFMPEG.cmake
+          @@ -233,5 +233,8 @@ macro(buildFFMPEG)
+                                 <SOURCE_DIR>
+                                 COMMAND ${CMAKE_COMMAND} -E copy
+                                 ${CMAKE_SOURCE_DIR}/tools/depends/target/ffmpeg/019-ffmpeg-all-ps4-native-http.patch
+                                 <SOURCE_DIR>
+          +                      COMMAND ${CMAKE_COMMAND} -E copy
+          +                      ${CMAKE_SOURCE_DIR}/tools/depends/target/ffmpeg/020-ffmpeg-all-ps4-http-pool.patch
+          +                      <SOURCE_DIR>
+               )
+          PATCH
+          printf '%s\n' "$fix" >> "$PORT_DIR/series"
+
+          ./scripts/kodi-port.sh apply
+          ./scripts/kodi-port.sh check
+          printf 'PORT_DIR=%s\n' "$PORT_DIR" >> "$GITHUB_ENV"
+
+      - name: Verify runtime contracts
+        run: |
+          python3 scripts/test-runtime-contracts.py --require-kodi
+          
+
+      - name: Cache PS4 dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/kodi-deps-ps4
+            ~/kodi-build-deps
+            /tmp/kodi-ps4/swig-install
+          key: kodi-ps4-deps-v2-${{ runner.os }}-${{ hashFiles('scripts/setup-m1-deps.sh', 'scripts/build-python-ps4.sh', 'cmake/ps4sdk-direct.cmake', '.github/workflows/build-ps4.yml') }}
+          restore-keys: |
+            kodi-ps4-deps-v2-${{ runner.os }}-
+
+
+      - name: Install OpenOrbis SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$HOME/ps4sdk"
+
+          gh release download v0.5.4 \
+            --repo OpenOrbis/OpenOrbis-PS4-Toolchain \
+            --pattern 'toolchain-llvm-18.tar.gz' \
+            --dir /tmp/openorbis
+
+          tar -xzf /tmp/openorbis/toolchain-llvm-18.tar.gz \
+            -C "$HOME/ps4sdk"
+
+          echo "Checking SDK structure:"
+          ls -la "$HOME/ps4sdk"
+
+          SDK_HEADER=$(find "$HOME/ps4sdk" \
+            -path '*/include/orbis/libkernel.h' \
+            -print -quit)
+
+          if [ -z "$SDK_HEADER" ]; then
+            echo "ERROR: SDK header not found"
+            find "$HOME/ps4sdk" -maxdepth 3 -type d
+            exit 1
+          fi
+
+          SDK="${SDK_HEADER%/include/orbis/libkernel.h}"
+
+          if [[ ! -x "$SDK/bin/linux/PkgTool.Core" ]]; then
+            echo "::error::PkgTool.Core is missing from the OpenOrbis SDK at $SDK"
+            exit 1
+          fi
+
+          echo "SDK found at: $SDK"
+          echo "PS4SDK=$SDK" >> "$GITHUB_ENV"
+          echo "OO_PS4_TOOLCHAIN=$SDK" >> "$GITHUB_ENV"
+          echo "DEPS_PS4=$HOME/kodi-deps-ps4" >> "$GITHUB_ENV"
+
+          ls -la "$SDK"
+          ls -la "$SDK/bin/linux"
+
+
+
+
+
+
+      - name: Build PS4 dependencies
+        run: |
+          mkdir -p "$HOME/kodi-build-deps"
+          mkdir -p "$DEPS_PS4"
+
+          # Use alternative Kodi mirror
+          sed -i \
+            's|https://mirrors.kodi.tv/build-deps/sources/|https://mirrors.xbmc.org/build-deps/sources/|g' \
+            scripts/setup-m1-deps.sh
+
+          sed -i \
+            's/curl -L --fail/curl -L --fail --connect-timeout 15 --max-time 180 --retry 2/g' \
+            scripts/setup-m1-deps.sh
+
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          # Move the comments above the assignments so Configure receives them.
+          setup = Path("scripts/setup-m1-deps.sh")
+          openssl_command = re.compile(
+              r"(?m)^(  CC=clang \\\n"
+              r"  CFLAGS=[^\n]*\\\n"
+              r"  LDFLAGS=[^\n]*\\\n)"
+              r"((?:  #[^\n]*\n)+)"
+              r"(?=  perl \./Configure BSD-x86_64\b)"
+          )
+          fixed, count = openssl_command.subn(r"\2\1", setup.read_text())
+          if count != 1:
+              raise SystemExit("Could not locate the OpenSSL cross-compiler assignments")
+          setup.write_text(fixed)
+
+          # Fix premature dependency linking.
+          p = Path("cmake/ps4sdk-direct.cmake")
+          s = p.read_text()
+
+          assert s.count("SceLncUtil lzma ssl crypto)") == 2
+
+          s = s.replace(
+              "SceLncUtil lzma ssl crypto)",
+              "SceLncUtil)"
+          )
+
+          s += """
+          # Link optional dependencies only when available
+          foreach(dep IN ITEMS lzma ssl crypto)
+            if(EXISTS "${DEPS_PS4}/lib/lib${dep}.a")
+              link_libraries("${DEPS_PS4}/lib/lib${dep}.a")
+            endif()
+          endforeach()
+
+          # Keep the working mirror without editing the applied Kodi tree.
+          if(CMAKE_PROJECT_NAME STREQUAL "kodi")
+            set(KODI_MIRROR "https://mirrors.xbmc.org" CACHE STRING "Kodi dependency mirror")
+          endif()
+          """
+
+          p.write_text(s)
+          print("PS4 toolchain patched successfully")
+          PY
+
+          ./scripts/setup-m1-deps.sh
+
+          # Detect host libc references before FFmpeg runs its OpenSSL probe.
+          openssl_symbols="$RUNNER_TEMP/ps4-openssl-undefined.txt"
+          nm -u "$DEPS_PS4/lib/libssl.a" "$DEPS_PS4/lib/libcrypto.a" > "$openssl_symbols"
+          if grep -E ' U (__isoc23_[[:alnum:]_]+|__(memcpy|memset|fdelt|fprintf|vfprintf)_chk)$' "$openssl_symbols"; then
+            echo "::error::PS4 OpenSSL archives contain glibc references"
+            exit 1
+          fi
+
+
+
+      - name: Install host Python 3.14
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+
+
+      - name: Build Python for PS4
+        run: |
+          sudo apt-get install -y llvm-18 llvm-18-dev
+
+          export PATH="/usr/lib/llvm-18/bin:$PATH"
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+
+          export HOST_PYTHON="$(command -v python3.14)"
+
+          # Verify build tools
+          "$HOST_PYTHON" --version
+          llvm-ar --version
+          llvm-ranlib --version
+          clang --version
+
+          ./scripts/build-python-ps4.sh
+
+          test -f "$DEPS_PS4/lib/libpython3.14.a"
+          test -f "$DEPS_PS4/include/python3.14/Python.h"
+
+      - name: Build SWIG
+        run: |
+          ./scripts/setup-swig.sh
+          echo "/tmp/kodi-ps4/swig-install/bin" >> "$GITHUB_PATH"
+
+     
+      - name: Setup PS4 shader compiler
+        run: |
+          python3 -m pip install mako markupsafe pyyaml
+
           python3 -c "import mako; print(mako.__version__)"
 
           ./scripts/setup-psbc.sh
