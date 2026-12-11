@@ -75,7 +75,68 @@ jobs:
           +                      <SOURCE_DIR>
                )
           PATCH
-          printf '%s\n' "$fix" >> "$PORT_DIR/series"
+
+          uuid_fix=ci-ps4-uuid-work-in-progress.patch
+          python3 - "$PORT_DIR/patches/$uuid_fix" <<'PY'
+          import sys
+          from difflib import unified_diff
+          from pathlib import Path
+
+          path = "xbmc/utils/StringUtils.cpp"
+          upstream = (Path("src/kodi") / path).read_text()
+          upstream_include = (
+              "#ifdef HAVE_NEW_CROSSGUID\n"
+              "#include <crossguid/guid.hpp>\n"
+              "#else\n"
+              "#include <guid.h>\n"
+              "#endif\n"
+          )
+          port_include = "#define HAVE_NEW_CROSSGUID\n#include <crossguid/guid.hpp>\n"
+          if upstream.count(upstream_include) != 1:
+              raise SystemExit("Unable to locate the CrossGUID includes in StringUtils.cpp")
+
+          # Patch 0002 rewrites the CrossGUID include block before this patch applies.
+          before = upstream.replace(upstream_include, port_include, 1)
+          ps4_includes = (
+              "#if defined(TARGET_PS4)\n"
+              "#include <array>\n"
+              "#include <openssl/rand.h>\n"
+              "#else\n"
+              + port_include
+              + "#endif\n"
+          )
+          after = before.replace(port_include, ps4_includes, 1)
+
+          signature = "std::string StringUtils::CreateUUID()\n{\n"
+          body_start = after.index(signature) + len(signature)
+          body_end = after.index("\n}\n", body_start)
+          ps4_body = """\
+          #if defined(TARGET_PS4)
+            std::array<unsigned char, 16> bytes{};
+            if (RAND_bytes(bytes.data(), static_cast<int>(bytes.size())) != 1)
+              return {};
+
+            bytes[6] = (bytes[6] & 0x0F) | 0x40;
+            bytes[8] = (bytes[8] & 0x3F) | 0x80;
+
+            auto uuid = ToHexadecimal({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+            uuid.insert(20, 1, '-');
+            uuid.insert(16, 1, '-');
+            uuid.insert(12, 1, '-');
+            uuid.insert(8, 1, '-');
+            return uuid;
+          #else
+          """
+          after = after[:body_start] + ps4_body + after[body_start:body_end] + "\n#endif" + after[body_end:]
+          patch = unified_diff(
+              before.splitlines(keepends=True),
+              after.splitlines(keepends=True),
+              fromfile=f"a/{path}",
+              tofile=f"b/{path}",
+          )
+          Path(sys.argv[1]).write_text("".join(patch))
+          PY
+          printf '%s\n' "$fix" "$uuid_fix" >> "$PORT_DIR/series"
 
           ./scripts/kodi-port.sh apply
           ./scripts/kodi-port.sh check
