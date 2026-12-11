@@ -31,7 +31,7 @@ jobs:
             python3 python3-dev pkg-config \
             autoconf automake libtool libtool-bin \
             bison flex gperf nasm meson \
-            glslc libpcre2-dev libssl-dev zlib1g-dev \
+            glslc glslang-tools libpcre2-dev libssl-dev zlib1g-dev \
             liblzo2-dev libpng-dev libjpeg-dev \
             libgif-dev libfreetype6-dev \
             libtinyxml2-dev libexpat1-dev \
@@ -291,10 +291,13 @@ jobs:
         run: |
           shaders_dir="src/kodi/system/shaders/GLES/2.0"
           psbc="$HOME/kodi-build-deps/psbc/psbc"
-          python3 scripts/gen-shader-bins.py \
-            --shaders-dir "$shaders_dir" --psbc "$psbc" --out build/shaderbin
-          python3 scripts/gen-video-shader-bins.py \
-            --shaders-dir "$shaders_dir" --psbc "$psbc" --out build/shaderbin
+          glslangValidator --version 2>&1 | tee shader-build.log
+          python3 -u scripts/gen-shader-bins.py \
+            --shaders-dir "$shaders_dir" --psbc "$psbc" --out build/shaderbin \
+            2>&1 | tee -a shader-build.log
+          python3 -u scripts/gen-video-shader-bins.py \
+            --shaders-dir "$shaders_dir" --psbc "$psbc" --out build/shaderbin \
+            2>&1 | tee -a shader-build.log
 
       - name: Build Kodi and package it for PS4
         id: package
@@ -344,6 +347,7 @@ jobs:
           name: kodi-build-logs
           path: |
             ffmpeg-build.log
+            shader-build.log
             kodi-build.log
             build/kodi-ps4/CMakeCache.txt
             build/kodi-ps4/CMakeFiles/CMakeConfigureLog.yaml
