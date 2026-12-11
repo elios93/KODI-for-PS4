@@ -201,6 +201,76 @@ jobs:
           ls -la "$SDK"
           ls -la "$SDK/bin/linux"
 
+      - name: Prepare OpenOrbis packaging files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import os
+          import runpy
+          import shutil
+          import subprocess
+          import sys
+          import tarfile
+          from pathlib import Path
+
+          checker = Path("scripts/check-support-modules.py")
+          checks = runpy.run_path(str(checker))
+          sdk = Path(os.environ["PS4SDK"])
+          support = Path(os.environ["RUNNER_TEMP"]) / "kodi-openorbis-support"
+          sample = support / "samples" / "kodi"
+          pending = {}
+          for relative, expected_hash in checks["EXPECTED"].items():
+              destination = sample / relative
+              destination.parent.mkdir(parents=True, exist_ok=True)
+              candidates = sdk.rglob(Path(relative).name)
+              source = next(
+                  (path for path in candidates
+                   if path.is_file() and checks["digest"](path) == expected_hash),
+                  None,
+              )
+              if source is not None:
+                  shutil.copyfile(source, destination)
+              else:
+                  pending[destination.name] = (destination, expected_hash)
+
+          if pending:
+              # The reference kit distributes copies of these OpenOrbis samples.
+              asset = "OpenOrbis-PS4-Toolchain-ARM64.tar.gz"
+              subprocess.run(
+                  ["gh", "release", "download",
+                   "--repo", "shanerm420/OpenOrbis-ARM64-Kit",
+                   "--pattern", asset, "--dir", str(support)],
+                  check=True,
+              )
+              with tarfile.open(support / asset, mode="r|gz") as archive:
+                  for member in archive:
+                      name = Path(member.name).name
+                      if not member.isfile() or name not in pending:
+                          continue
+                      destination, expected_hash = pending[name]
+                      with archive.extractfile(member) as module:
+                          data = module.read()
+                      if hashlib.sha256(data).hexdigest() != expected_hash:
+                          continue
+                      destination.write_bytes(data)
+                      del pending[name]
+                      if not pending:
+                          break
+              if pending:
+                  raise SystemExit("Missing verified OpenOrbis modules: " + ", ".join(sorted(pending)))
+
+          subprocess.run(
+              [sys.executable, str(checker), "--sdk", str(support), "--strict"],
+              check=True,
+          )
+          with open(os.environ["GITHUB_ENV"], "a") as github_env:
+              print(f"SDK_SAMPLE_DIR={sample}", file=github_env)
+          PY
+
+          # PkgTool.Core generates the keystone for this package.
+          sed -i '/^copy_sample_file "sce_sys\/keystone" /d' scripts/package-core.sh
 
 
 
