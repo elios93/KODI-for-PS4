@@ -25,15 +25,12 @@ along with this program; see the file COPYING. If not, see
 
 int
 main_pwd(int argc, char **argv) {
-  char pwd[PATH_MAX];
-  pwd[0] = 0;
+  /* The Orbis sandbox has no valid cwd (getcwd fails with EPERM), so the
+   * shell tracks the directory itself in $PWD — see get_workdir(). */
+  const char *pwd = getenv("PWD");
 
-  if(!sys_getcwd(pwd, sizeof pwd)) {
-    perror(argv[0]);
-    return EXIT_FAILURE;
-  } else {
-    printf("%s\n", pwd);
-  }
+  printf("%s\n", (pwd && pwd[0]) ? pwd : "/");
+  (void)argv;
 
   return EXIT_SUCCESS;
 }

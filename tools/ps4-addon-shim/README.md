@@ -3,7 +3,7 @@
 Shim for Kodi binary add-ons on PS4/Orbis.
 
 - `ps4_shim.h` — allocator ABI (v1, 48 bytes) and 64-bit `static_assert`.
-- `ps4_shim_alloc.cpp` — strong `malloc/free/calloc/realloc/
+- `ps4_shim_alloc.c` — strong `malloc/free/calloc/realloc/
   posix_memalign`; bootstrap arena until `module_start`.
 - `ps4_shim_bits.S` — 64-bit load/store probes.
 - `crtprx.c` — PRX entry from GoldHEN_Plugins_SDK (MIT).

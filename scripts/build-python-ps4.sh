@@ -105,9 +105,75 @@ LDFLAGS="-nostdlib -fuse-ld=lld -pie -Wl,-m,elf_x86_64 \
 # CPython is C-only, so narrowing it here does not affect libc++.
 STAT_FIX="-include $TOOLS/ps4_stat_fix.h"
 
+# _ctypes needs libffi: cross-build it into $DEPS_PS4 first (its pkgconfig
+# file also lets CPython's configure detect it).  Without it CPython
+# silently skips _ctypes and add-ons importing ctypes fail.
+FFI_VERSION="${LIBFFI_VERSION:-3.4.6}"
+if [[ ! -f "$DEPS_PS4/lib/libffi.a" ]]; then
+  log "libffi $FFI_VERSION -> $DEPS_PS4"
+  ffi_archive="/tmp/libffi-${FFI_VERSION}.tar.gz"
+  mkdir -p "$(dirname "$ffi_archive")"
+  if [[ ! -f "$ffi_archive" ]]; then
+    curl -L --fail -o "$ffi_archive" \
+      "https://github.com/libffi/libffi/releases/download/v${FFI_VERSION}/libffi-${FFI_VERSION}.tar.gz" \
+      || die "cannot download libffi $FFI_VERSION"
+  fi
+  ffi_src="/tmp/libffi-ps4/libffi-${FFI_VERSION}"
+  ffi_build="/tmp/libffi-ps4/build"
+  rm -rf /tmp/libffi-ps4
+  mkdir -p "$ffi_build"
+  tar xf "$ffi_archive" -C /tmp/libffi-ps4
+  (
+    cd "$ffi_build"
+    CC=clang CXX=clang++ AR=llvm-ar RANLIB=llvm-ranlib \
+    CFLAGS="$CFLAGS" CXXFLAGS="$CFLAGS" LDFLAGS="$LDFLAGS" \
+    ac_cv_func_memfd_create=no \
+    "$ffi_src/configure" \
+      --host=x86_64-unknown-freebsd12 \
+      --build=x86_64-pc-linux-gnu \
+      --prefix="$DEPS_PS4" --disable-shared --enable-static \
+      > configure.log 2>&1 || { tail -40 configure.log; die "libffi configure failed"; }
+    make -j"$(nproc)" > build.log 2>&1 || { tail -40 build.log; die "libffi build failed"; }
+    make install > install.log 2>&1 || die "libffi install failed"
+  )
+fi
+[[ -f "$DEPS_PS4/lib/libffi.a" ]] || die "libffi.a missing after build"
+
+# _bz2 needs libbz2: build the static archive cross (only libbz2.a is
+# needed; the bz2 CLI binary is not built).
+BZ2_VERSION="${BZIP2_VERSION:-1.0.8}"
+if [[ ! -f "$DEPS_PS4/lib/libbz2.a" ]]; then
+  log "bzip2 $BZ2_VERSION -> $DEPS_PS4"
+  bz2_archive="/tmp/bzip2-${BZ2_VERSION}.tar.gz"
+  mkdir -p "$(dirname "$bz2_archive")"
+  if [[ ! -f "$bz2_archive" ]]; then
+    curl -L --fail -o "$bz2_archive" \
+      "https://sourceware.org/pub/bzip2/bzip2-${BZ2_VERSION}.tar.gz" \
+      || die "cannot download bzip2 $BZ2_VERSION"
+  fi
+  bz2_src="/tmp/bzip2-ps4/bzip2-${BZ2_VERSION}"
+  rm -rf /tmp/bzip2-ps4
+  mkdir -p /tmp/bzip2-ps4
+  tar xf "$bz2_archive" -C /tmp/bzip2-ps4
+  (
+    cd "$bz2_src"
+    make -j"$(nproc)" libbz2.a \
+      CC=clang AR=llvm-ar RANLIB=llvm-ranlib \
+      CFLAGS="$CFLAGS" > build.log 2>&1 || { tail -40 build.log; die "libbz2 build failed"; }
+  )
+  cp "$bz2_src/libbz2.a" "$DEPS_PS4/lib/"
+  cp "$bz2_src/bzlib.h" "$DEPS_PS4/include/"
+fi
+[[ -f "$DEPS_PS4/lib/libbz2.a" ]] || die "libbz2.a missing after build"
+
 (
   cd "$BUILD"
+  # CPython's malloc_closure.c exports ffi_closure_alloc itself; with
+  # HAVE_FFI_CLOSURE_ALLOC its body tail-calls itself (infinite loop:
+  # any add-on importing ctypes at startup spins at 100% CPU).
+  # Force CPython's own closure allocator instead.
   CONFIG_SITE="$TOOLS/config.site" \
+  ac_cv_func_ffi_closure_alloc=no \
   CC=clang CXX=clang++ AR=llvm-ar RANLIB=llvm-ranlib \
   CFLAGS="$CFLAGS" CXXFLAGS="$CFLAGS" LDFLAGS="$LDFLAGS" \
   PKG_CONFIG_PATH="$DEPS_PS4/lib/pkgconfig" \
@@ -142,9 +208,33 @@ STAT_FIX="-include $TOOLS/ps4_stat_fix.h"
   # libc wcs*/wmem* calls by the loop-idiom pass.
   clang $CFLAGS -fno-builtin -c "$TOOLS/ps4_wchar.c" -o "$tmp_wchar/ps4_wchar.o" \
     || die "CPython wchar_t helpers failed to compile"
+  # libffi objects merged the same way (static link has no -lffi consumer
+  # side; _ctypes in Setup.local references ffi_call & friends).
+  tmp_ffi="$(mktemp -d)"
+  (cd "$tmp_ffi" && llvm-ar x "$DEPS_PS4/lib/libffi.a")
+  for f in "$tmp_ffi"/*.o; do
+    mv "$f" "$tmp_ffi/ffi_$(basename "$f")"
+  done
+  tmp_bz2="$(mktemp -d)"
+  (cd "$tmp_bz2" && llvm-ar x "$DEPS_PS4/lib/libbz2.a")
+  for f in "$tmp_bz2"/*.o; do
+    mv "$f" "$tmp_bz2/bz2_$(basename "$f")"
+  done
   llvm-ar rcs libpython3.14.a "$tmp_mpd"/*.o "$tmp_expat"/*.o \
-    "$tmp_wchar/ps4_wchar.o" Modules/_hacl/*.o
-  rm -rf "$tmp_mpd" "$tmp_expat" "$tmp_wchar"
+    "$tmp_wchar/ps4_wchar.o" "$tmp_ffi"/*.o "$tmp_bz2"/*.o Modules/_hacl/*.o
+  # Gate: _bz2/_ctypes/libffi must survive the merge. CPython's configure
+  # silently drops them when a dependency is missing, and add-ons then
+  # fail at import time on the console instead of at build time here.
+  llvm-nm libpython3.14.a > nm-after-merge.txt
+  for sym in PyInit__bz2 PyInit__ctypes ffi_call BZ2_bzCompress \
+      PyInit__zoneinfo PyInit__statistics PyInit__multibytecodec \
+      PyInit__codecs_cn PyInit__codecs_hk PyInit__codecs_iso2022 \
+      PyInit__codecs_jp PyInit__codecs_kr PyInit__codecs_tw; do
+    grep -Eq " T ${sym}$" nm-after-merge.txt \
+      || die "libpython3.14.a missing ${sym} after merge"
+  done
+  rm -f nm-after-merge.txt
+  rm -rf "$tmp_mpd" "$tmp_expat" "$tmp_wchar" "$tmp_ffi" "$tmp_bz2"
 
   log "instalando headers, librería y stdlib"
   mkdir -p "$DEPS_PS4/include/python3.14" "$DEPS_PS4/lib/python3.14"

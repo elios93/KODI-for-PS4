@@ -20,9 +20,23 @@ fi
 }
 
 mkdir -p "$(dirname "$OUT")"
+cc -std=c17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -I"$PLATFORM_DIR" \
+  -c "$PLATFORM_DIR/PS4OwnerLimits.c" \
+  -o "$(dirname "$OUT")/PS4OwnerLimits.o"
+
 "$CXX" -std=c++17 -O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer \
   -I"$PLATFORM_DIR" \
   "$REPO_ROOT/tools/owner-registry-test/owner_registry_test.cpp" \
+  "$(dirname "$OUT")/PS4OwnerLimits.o" \
   -o "$OUT"
 
 "$OUT"
+
+# C limits core semantics (precedence, clamps, parsing).
+cc -std=c17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -I"$PLATFORM_DIR" \
+  "$REPO_ROOT/scripts/test-owner-limits.c" \
+  "$(dirname "$OUT")/PS4OwnerLimits.o" \
+  -o "$(dirname "$OUT")/test-owner-limits"
+"$(dirname "$OUT")/test-owner-limits"

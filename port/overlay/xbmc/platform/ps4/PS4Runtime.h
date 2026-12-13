@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <stddef.h>
+
 #ifndef PS4_DIAG
 #define PS4_DIAG 1
 #endif
@@ -20,6 +22,13 @@
 void PS4RuntimeStart();
 void PS4RuntimeShutdown();
 bool PS4RuntimeStarted();
+
+/* FreeBSD sysctlbyname() against the PS4 kernel: OpenOrbis' sys/sysctl.h is
+ * a stub that always fails, so the runtime resolves the dotted name to a
+ * MIB path through the kernel's CTL_SYSCTL_NAME2OID node and issues the
+ * __sysctl syscall directly.  Returns 0 on success, -1 with errno set. */
+extern "C" int PS4SysctlByName(const char* name, void* oldp, size_t* oldlenp, const void* newp,
+                               size_t newlen);
 
 /* True once platform shutdown starts.  Port-specific callbacks (curl debug,
  * TLS trace, net canary) must stop logging before CLog/ServiceBroker are

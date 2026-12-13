@@ -1,14 +1,14 @@
 # Packaging policy — Kodi PS4
 
-**Updated:** 2026-12-04
+**Updated:** 2026-12-09
 
 ## 1. One active package and one fallback
 
-- Keep the published runtime (`0.1.4a`), the validated candidate
-  (`0.1.4v`, not published), the `0.1.4w` contract build (installed for
-  validation, not published) and at most one fallback.
+- Keep the published runtime (`0.1.4a`), the latest validated candidate
+  (`0.1.4ay`, not published) and at most one fallback.
 - The binary package is distributed separately from this code-only
-  repository. Nothing is uploaded before `0.1.4w` is closed.
+  repository. `0.1.4bb` (diag) is built and pending console validation;
+  it is not a release until the soak/TTL checks pass.
 - Regenerate `SHA256SUMS` after every cleanup.
 - Do not accumulate intermediate builds.
 

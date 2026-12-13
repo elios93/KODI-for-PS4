@@ -113,7 +113,11 @@ check_clean() {
     tail -40 "${OUT}/${tag}-final.log.new" >&2 || true
     fail "no se descargó el módulo tras ${tag}"
   fi
-  if ! grep -q "Destroyed PVR add-on instance" "${OUT}/${tag}-final.log.new"; then
+  # "Destroyed PVR add-on instance" is LOGDEBUG in CPVRClient::Destroy and
+  # is suppressed at the INFO loglevel of the release builds; accept the
+  # INFO-level "Dll Destroyed" from CAddonDll::Unload as equivalent proof
+  # that the instance was torn down.
+  if ! grep -Eq "Destroyed PVR add-on instance|Dll Destroyed - IPTV Simple Client" "${OUT}/${tag}-final.log.new"; then
     fail "no aparece Destroyed PVR add-on instance tras ${tag}"
   fi
   if ! ping_ok; then

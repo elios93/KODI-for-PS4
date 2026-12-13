@@ -1,20 +1,21 @@
 # Release process — Kodi PS4
 
-**Updated:** 2026-12-07
+**Updated:** 2026-12-13
 
 The source version is stored in `VERSION`. `0.1.4a` is the published
 runtime environment release; the PS4 `APP_VER`/`VERSION` in `param.sfo`
-uses the same short label. `0.1.5-alpha-1` is the current source snapshot
-(code only); the planned binary label is `0.1.5a1` (not built). The
-latest validated local candidate is `0.1.4ay`, **not published**.
-Publication is pending the second-add-on matrix and the slim release
-package.
+uses the same short label. `0.1.6-alpha-1` is the current source snapshot
+(code only); the planned binary label is `0.1.6a1` (not built as a release
+package). The latest validated local candidate is `0.1.4ch`, **not
+published**. Publication of a binary release is pending the second-add-on
+matrix and the slim release package.
 
 | Source release | Binary `APP_VER` | Tag |
 |---|---|---|
 | `0.1.4a` | `0.1.4a` | `v0.1.4a` |
 | `0.1.4ay` | `0.1.4ay` | none (validated candidate, not published) |
 | `0.1.5-alpha-1` | `0.1.5a1` (planned) | `v0.1.5-alpha-1` (source snapshot) |
+| `0.1.6-alpha-1` | `0.1.6a1` (planned) | `v0.1.6-alpha-1` (source snapshot) |
 
 The GitHub release contains **only port code**. Never attach PKGs,
 binaries, logs, databases, playlists, artwork, console captures or user
@@ -30,6 +31,7 @@ data.
 | `0.1.4w` | Installed; runtime debt/PRX validated; not published | 2026-12-04 |
 | `0.1.4ay` | Validated local candidate, not published | 2026-12-07 |
 | `0.1.5-alpha-1` | Source snapshot; binary `0.1.5a1` planned | 2026-12-07 |
+| `0.1.6-alpha-1` | Source snapshot; binary `0.1.6a1` planned | 2026-12-13 |
 
 The version order is authoritative. `0.1.4-alpha-1` is a historical
 pre-release; `0.1.4d1`/`d2` were invalid labels. The runtime package is

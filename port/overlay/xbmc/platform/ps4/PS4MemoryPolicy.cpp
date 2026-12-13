@@ -85,6 +85,22 @@ void PS4MemoryReleaseForPlayback()
       if (CGUIWindow* home = wm.GetWindow(WINDOW_HOME))
         home->FreeResources(true);
     }
+    /* LOGO-01: an inactive TV guide keeps every channel logo texture alive
+     * (~200 KB each).  Release its resources and the PVR logo cache before
+     * playback, then drop now-unreferenced textures without the grace
+     * period.  The active window is never freed, as with Home above. */
+    if (active != WINDOW_TV_GUIDE)
+    {
+      if (CGUIWindow* guide = wm.GetWindow(WINDOW_TV_GUIDE))
+        guide->FreeResources(true);
+    }
+    PVR::CPVRManager& pvr = CServiceBroker::GetPVRManager();
+    if (pvr.IsStarted())
+    {
+      if (auto groups = pvr.ChannelGroups())
+        groups->CleanupCachedImages();
+    }
+    gui->GetTextureManager().FreeUnusedTextures(0);
     CLog::Log(LOGINFO,
               "PS4 playback: release active_window={} home_freed={} (deferred textures)",
               active, active != WINDOW_HOME ? 1 : 0);

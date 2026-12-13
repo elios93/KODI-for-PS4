@@ -73,6 +73,7 @@ shell_command_t commands[] = {
   {"help", main_help, 1},
   {"hexdump", main_hexdump, 1},
   {"id", main_id, 1},
+  {"jailbreak", main_jailbreak, 0},
   {"kill", main_kill, 1},
   {"ln", main_ln, 1},
   {"ls", main_ls, 1},

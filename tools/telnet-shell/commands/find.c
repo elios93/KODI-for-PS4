@@ -48,6 +48,9 @@ on_SIGINT(int val) {
 
 static int
 match(const char * text, const char * pattern) {
+  if(!text || !pattern) {
+    return 0;
+  }
   const char *retry_pat;
   const char *retry_text;
   int ch;
@@ -83,6 +86,9 @@ match(const char * text, const char * pattern) {
       }
 
       if(!found) {
+	if(!retry_pat || !retry_text) {
+	  return 0;
+	}
 	pattern = retry_pat;
 	text = ++retry_text;
       }
@@ -112,6 +118,9 @@ match(const char * text, const char * pattern) {
       }
 
       if(*text) {
+	if(!retry_pat || !retry_text) {
+	  return 0;
+	}
 	pattern = retry_pat;
 	text = ++retry_text;
 	break;

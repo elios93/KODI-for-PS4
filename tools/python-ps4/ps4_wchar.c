@@ -195,7 +195,7 @@ long _Py_ps4_wcstol(const wchar_t *s, wchar_t **end, int base) {
     char *parse_end = NULL;
     long value = strtol(buf, &parse_end, base);
     if (end)
-        *end = (wchar_t *)(s + (parse_end ? (parse_end - buf) : 0));
+        *end = s ? (wchar_t *)(s + (parse_end ? (parse_end - buf) : 0)) : (wchar_t *)0;
     return value;
 }
 

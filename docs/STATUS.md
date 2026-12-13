@@ -1,12 +1,12 @@
 # Kodi PS4 — public status
 
-**Updated:** 2026-12-07
+**Updated:** 2026-12-13
 **Kodi base:** 22.0-RC2 Piers (`d686683a55d50e576dd282f53fb2bf9914931b38`)
 **Published runtime environment:** `0.1.4a` (`APP_VER` `0.1.4a`, runtime-only).
-**Source release:** `v0.1.5-alpha-1` (tag, code only).
-**Latest validated local candidate:** `0.1.4ay` (`APP_VER` `0.1.4ay`), validated on console 2026-12-07; **not published**.
-**Planned binary label:** `0.1.5a1` (not built).
-**Working version (`VERSION`):** `0.1.5-alpha-1`.
+**Source release:** `v0.1.6-alpha-1` (tag, code only).
+**Latest validated local candidate:** `0.1.4cj` (diag, installed), validated on console 2026-12-13 (clean boots, ctypes callbacks, IAGL, Cave Story/Gghost launch+stop cycles, repository add-on install, SQLite WAL with add-on databases, runtime journal, DOOM from IAGL); **not published**. Previous validated candidate: `0.1.4ci` (TMDbHelper startup crash closed), before it `0.1.4ch`.
+**Planned binary label:** `0.1.6a1` (not built as a release package).
+**Working version (`VERSION`):** `0.1.6-alpha-1`.
 **Fallbacks:** `0.1.3ay` (runtime), `0.1.3b` (vanilla release).
 
 ## What works
@@ -46,7 +46,9 @@ PVR, no game cores and no per-add-on patch. It adds:
 - the active-Home guard in the pre-playback memory release, so returning
   from video keeps the Home menu, its textures and the controller focus;
 - a native `libSceHttp` connection pool for FFmpeg HLS (clean-EOF reuse,
-  30 s TTL, one fresh retry);
+  15 s wall-clock TTL, one fresh retry including a failed first read;
+  patch 021; `0.1.4bb` diag is built and pending console validation,
+  `0.1.4ay` remains installed);
 - the SELF/ELF module inspector, `sysconf` translation, the add-on shim
   with a single host heap, and the Python `stat`/ZIP/SQLite/`sendfile`
   fixes.

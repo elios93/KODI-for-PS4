@@ -19,8 +19,9 @@ namespace kodi::ps4
 
 /*! \brief Monotonic wall-clock milliseconds.
  *
- * `std::steady_clock` tracks CPU time on Orbis, not wall time, so every PS4
- * helper uses the same CLOCK_MONOTONIC_RAW source as the rest of the port.
+ * `std::steady_clock` is CLOCK_MONOTONIC on Orbis, which advances 6-15x
+ * slower than wall time (measured on console), so every PS4 helper uses
+ * the same CLOCK_MONOTONIC_RAW source as the rest of the port.
  */
 inline uint64_t NowMs()
 {

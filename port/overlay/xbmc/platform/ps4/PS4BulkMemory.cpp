@@ -101,20 +101,6 @@ size_t AlignUp(size_t value, size_t alignment)
   return (value + alignment - 1) & ~(alignment - 1);
 }
 
-size_t NextPow2(size_t value)
-{
-  if (value == 0)
-    return 1;
-  size_t result = 1;
-  while (result < value)
-  {
-    if (result > SIZE_MAX / 2)
-      return 0;
-    result <<= 1;
-  }
-  return result;
-}
-
 BulkHeader* HeaderFromData(void* ptr)
 {
   return reinterpret_cast<BulkHeader*>(static_cast<char*>(ptr) - kHeaderSize);
@@ -221,10 +207,9 @@ void* AllocDirect(size_t bytes, const char* tag, unsigned flags, int domain)
   const size_t need = kHeaderSize + payload;
   if (need < payload)
     return nullptr;
-  const size_t aligned = AlignUp(need, kAlign2M);
-  if (aligned == 0)
-    return nullptr;
-  const size_t mapSize = NextPow2(aligned);
+  /* Direct allocations are granted at 64 KiB granularity; rounding to
+   * 2 MiB and then a power of two mapped up to ~2x the request. */
+  const size_t mapSize = AlignUp(need, kAlign64K);
   if (mapSize == 0)
     return nullptr;
 
@@ -307,15 +292,44 @@ void FreeUnlocked(void* ptr)
     return;
   }
 
+  /* Never dereference the header of an unverified pointer: bulk payloads
+   * are 64-byte aligned, and the header page must lie inside a live kernel
+   * mapping.  A foreign or wild pointer used to fault inside ValidHeader
+   * (crash 2026-12-09: rip in ps4_bulk_free, cr2=0x4) instead of taking
+   * the bad-header path below. */
+  /* Captured for the rejection logs below: FreeUnlocked is inlined into
+   * ps4_bulk_free by the Orbis build, so frame 0 names the real caller. */
+  void* returnAddress = __builtin_return_address(0);
+
+  if ((reinterpret_cast<uintptr_t>(ptr) & (kAlign64 - 1)) != 0)
+  {
+    BulkLog(LOGERROR, "free with misaligned ptr={} caller={}", fmt::ptr(ptr),
+            fmt::ptr(returnAddress));
+    PS4CrashLogStack("bulk-header");
+    return;
+  }
+#if defined(__ORBIS__)
+  {
+    OrbisKernelVirtualQueryInfo info{};
+    if (sceKernelVirtualQuery(HeaderFromData(ptr), 0, &info, sizeof(info)) != 0)
+    {
+      BulkLog(LOGERROR, "free with unmapped ptr={} caller={}", fmt::ptr(ptr),
+              fmt::ptr(returnAddress));
+      PS4CrashLogStack("bulk-header");
+      return;
+    }
+  }
+#endif
+
   auto* header = HeaderFromData(ptr);
   if (!ValidHeader(header))
   {
     if (header)
       BulkLog(LOGERROR,
-              "free with bad header ptr={} magic=0x{:016x} canary=0x{:016x} "
+              "free with bad header ptr={} caller={} magic=0x{:016x} canary=0x{:016x} "
               "expected_magic=0x{:016x} expected_canary=0x{:016x} base={} size={}",
-              fmt::ptr(ptr), header->magic, header->canary, kMagic, kCanary,
-              fmt::ptr(header->base), header->size);
+              fmt::ptr(ptr), fmt::ptr(returnAddress), header->magic, header->canary, kMagic,
+              kCanary, fmt::ptr(header->base), header->size);
     else
       BulkLog(LOGERROR, "free with null header ptr={}", fmt::ptr(ptr));
     PS4CrashLogStack("bulk-header");
@@ -536,6 +550,21 @@ extern "C" void* ps4_bulk_alloc_ex(size_t bytes, const char* tag, unsigned flags
   return nullptr;
 }
 
+extern "C" size_t ps4_bulk_usable_size(void* ptr)
+{
+  if (ptr == nullptr || (reinterpret_cast<uintptr_t>(ptr) & (kAlign64 - 1)) != 0)
+    return 0;
+#if defined(__ORBIS__)
+  {
+    OrbisKernelVirtualQueryInfo info{};
+    if (sceKernelVirtualQuery(HeaderFromData(ptr), 0, &info, sizeof(info)) != 0)
+      return 0;
+  }
+#endif
+  const BulkHeader* header = HeaderFromData(ptr);
+  return ValidHeader(header) ? static_cast<size_t>(header->size) : 0;
+}
+
 extern "C" void* ps4_bulk_realloc(void* ptr, size_t bytes, const char* tag)
 {
   if (!ptr)
@@ -548,6 +577,15 @@ extern "C" void* ps4_bulk_realloc(void* ptr, size_t bytes, const char* tag)
 
   if (ps4_ram_owns(ptr))
     return ps4_ram_realloc(ptr, bytes, tag);
+
+  /* Same guard as FreeUnlocked: never dereference the header of an
+   * unverified pointer (wild/unaligned values faulted in ValidHeader). */
+  if (ps4_bulk_usable_size(ptr) == 0)
+  {
+    BulkLog(LOGERROR, "realloc with invalid ptr={}", fmt::ptr(ptr));
+    PS4CrashLogStack("bulk-header");
+    return nullptr;
+  }
 
   size_t oldSize = 0;
   int domain = PS4_BULK_DOMAIN_P2;

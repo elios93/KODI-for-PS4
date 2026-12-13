@@ -26,7 +26,15 @@ run "runtime-contracts" python3 ./scripts/test-runtime-contracts.py
 run "socket-flags" python3 ./scripts/check-ps4-socket-flags.py
 run "sendfile-hdtr" ./scripts/test-sendfile-hdtr.sh
 run "module-inspect" ./scripts/test-module-inspect.sh
+run "procfs" ./scripts/test-procfs.sh
 run "addon-shim" ./scripts/test-ps4-addon-shim.sh
+run "journal" ./scripts/test-ps4-journal.sh
+run "sqlite-vfs" ./scripts/test-sqlite-vfs.sh
+run "self-symbols" ./scripts/test-self-symbols.sh
+run "tls-timeline" python3 ./scripts/test-ps4-tls-timeline.py
+run "ucontext-align" python3 ./scripts/test-ps4-ucontext-align.py
+run "symbolize" python3 ./scripts/test-ps4-symbolize.py
+run "ps4debug-ng-protocol" python3 ./scripts/test-ps4debug-ng-protocol.py
 run "release-paths" ./scripts/test-release-paths.sh
 run "port-manifests" python3 ./scripts/test-port-manifests.py
 run "support-modules" python3 ./scripts/check-support-modules.py

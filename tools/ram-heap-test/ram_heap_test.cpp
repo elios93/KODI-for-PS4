@@ -220,6 +220,29 @@ void TrimTest() {
   assert(ps4_ram_used(-1) == 0);
 }
 
+// Regression (2026-12-10 console crash): a 96-byte std::string growth in a
+// repository-update worker threw bad_alloc and terminated the process with
+// flex exhausted at 16 MB while the direct arena had 4.2 GB free.  Small
+// allocations must divert to the arena when flex is at/below the critical
+// floor instead of returning -1/staying in libc.  On the host the flexible
+// stub reports 0 available, which is always <= critical.
+void FlexPressureTest() {
+  assert(ps4_ram_choose_domain(96, -1) == PS4_RAM_DOMAIN_P2);
+
+  void *small = ps4_heap_alloc(96, "heap-flex-pressure");
+  assert(small != nullptr);
+  assert(ps4_ram_owns(small));
+  std::memset(small, 0x5C, 96);
+  ps4_heap_free(small);
+
+  void *aligned = ps4_heap_alloc_aligned(96, 64, "heap-flex-pressure-aligned");
+  assert(aligned != nullptr);
+  assert(ps4_ram_owns(aligned));
+  CheckAlignment(aligned, 64);
+  std::memset(aligned, 0x6C, 96);
+  ps4_heap_free(aligned);
+}
+
 void HeapFacadeTest() {
   void *small = ps4_heap_alloc(1024, "heap-small");
   assert(small != nullptr);
@@ -305,6 +328,7 @@ int main() {
   RandomTest();
   ConcurrencyTest();
   TrimTest();
+  FlexPressureTest();
   HeapFacadeTest();
   OwnerQuotaTest();
 

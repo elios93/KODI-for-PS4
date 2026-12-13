@@ -4,6 +4,40 @@ All published packages of the Kodi PS4 port. The Kodi base is the
 official **22.0-RC2 Piers** release
 (`d686683a55d50e576dd282f53fb2bf9914931b38`).
 
+## [0.1.6-alpha-1] — 2026-12-13 — source snapshot
+
+Source-only pre-release; not a binary release. The latest validated local
+candidate is `0.1.4ch` (diag), not published. Planned binary label for
+this source line is `0.1.6a1`.
+
+- Completes the embedded Python module set (libffi/`_ctypes` with working
+  callbacks, `_bz2`, `_zoneinfo`, `_statistics`, CJK codecs) and fixes the
+  `ffi_closure_alloc` self-recursion that spun add-ons importing `ctypes`.
+- Adds a host module loader (`dlopen`/`dlsym` through the add-on CRT) so
+  Kodi loads its binary add-ons and libretro cores dynamically, with no
+  per-add-on patches; the game client create path and the RetroAchievements
+  client teardown are covered by on-console cycles.
+- Memory: flex-pressure diversion instead of alloc-fail termination, a
+  header-page guard in the free path, and a real runtime `/proc` view
+  (meminfo/cpuinfo/stat/self) that degrades cleanly when the sandbox
+  quota is exhausted.
+- TLS: widened client curve list (X25519/P-256/P-384/P-521/X448) for
+  curl, FFmpeg and Python after a handshake-failure root cause in our
+  own ClientHello.
+- Startup: staged runtime init with per-stage blame (~1.4 ms), a crash
+  handler installed by default, and pre-warming that removes the
+  intermittent startup abort race.
+- Add-on CRT and allocator shim rewritten in C (thin C++ `operator
+  new/delete` glue), including stdio-output interposition so libretro
+  cores can use `puts`/`printf` safely inside PRX modules.
+- Audio sink: owned chunk buffer (wait → copy → submit), an honest
+  queue-depth delay for ActiveAE's clock, a shared AudioOut port across
+  streams, and S16 output.
+- Console validation of `0.1.4ch`: clean boots, ctypes callbacks, IAGL,
+  Cave Story and Gghost launch/stop cycles, add-on install through the
+  repository path. The pad controller-selection issue in games and the
+  remaining graphics pacing work are still open.
+
 ## [0.1.5-alpha-1] — 2026-12-07 — source snapshot
 
 Source-only pre-release; not a binary release. The latest validated local
@@ -19,6 +53,9 @@ source line is `0.1.5a1`.
 - Adds a native `libSceHttp` connection pool for FFmpeg HLS: clean-EOF
   reuse, a 30 s TTL and one fresh retry; measured 82.6% reuse with no
   request errors.
+  - Errata: the pool TTL was 15 s nominal (measured with the slow Orbis
+    monotonic clock, i.e. 90–225 s wall); patch 021 makes it 15 s
+    wall-clock. See `docs/research/2026-12-09-ttl-y-conectividad.md`.
 - Improves the SELF/ELF module inspector and `sysconf` translation, and
   unifies the add-on/Kodi host heap through the add-on shim.
 - Fixes `sendfile` for CPython 3.14 (plain and with headers/trailers),

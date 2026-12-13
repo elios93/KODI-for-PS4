@@ -653,6 +653,7 @@ EOF
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <pthread.h>
 
 /* The VFS keeps the reliable file-size tracking unconditionally, but the
  * verbose trace is diagnostic only.  Without this gate every SQLite read
@@ -712,7 +713,9 @@ typedef struct {
     sqlite3_file base;
     sqlite3_file* child;
     unsigned serial;
-    char name[96];
+    int shmEntry;
+    int lockEntry;
+    char name[256];
 } ps4_trace_file;
 
 static int ps4_trace_xclose(sqlite3_file* f);
@@ -767,15 +770,27 @@ static unsigned g_ps4_trace_serial;
  * validate the page count in the header, so track the end of every write
  * per path and report the maximum of both. */
 typedef struct {
-    char path[96];
+    char path[256];
     sqlite3_int64 size;
 } ps4_size_entry;
+
+/* Paths that do not fit a slot are never tracked: a truncated key would
+ * collide between a database and its -wal/-shm siblings (addon_data
+ * paths exceed the old 96-byte slots), poisoning xFileSize for WAL
+ * recovery. Untracked long paths fall back to the child fstat. */
+static int ps4_size_path_ok(const char* path)
+{
+    return path != NULL && path[0] != '\0' &&
+           strlen(path) < sizeof(((ps4_size_entry*)0)->path);
+}
 
 static ps4_size_entry g_ps4_sizes[128];
 
 static sqlite3_int64 ps4_size_lookup(const char* path)
 {
     int i;
+    if (!ps4_size_path_ok(path))
+        return 0;
     for (i = 0; i < 128; i++)
         if (g_ps4_sizes[i].path[0] && strcmp(g_ps4_sizes[i].path, path) == 0)
             return g_ps4_sizes[i].size;
@@ -786,6 +801,8 @@ static void ps4_size_update(const char* path, sqlite3_int64 end)
 {
     ps4_size_entry* free_slot = NULL;
     int i;
+    if (!ps4_size_path_ok(path))
+        return;
     for (i = 0; i < 128; i++) {
         if (g_ps4_sizes[i].path[0] && strcmp(g_ps4_sizes[i].path, path) == 0) {
             if (end > g_ps4_sizes[i].size)
@@ -811,6 +828,8 @@ static void ps4_size_update(const char* path, sqlite3_int64 end)
 static void ps4_size_clear(const char* path)
 {
     int i;
+    if (!ps4_size_path_ok(path))
+        return;
     for (i = 0; i < 128; i++)
         if (g_ps4_sizes[i].path[0] && strcmp(g_ps4_sizes[i].path, path) == 0)
             g_ps4_sizes[i].path[0] = 0;
@@ -871,12 +890,17 @@ static void ps4_trace_flog(ps4_trace_file* p, const char* op, int rc,
     ps4_trace_raw(line, n);
 }
 
+static void ps4_shm_release_file(ps4_trace_file* p);
+static void ps4_lock_release_file(ps4_trace_file* p);
+
 static int ps4_trace_xclose(sqlite3_file* f)
 {
     ps4_trace_file* p = (ps4_trace_file*)f;
     int rc = SQLITE_OK;
     if (p->child->pMethods)
         rc = p->child->pMethods->xClose(p->child);
+    ps4_shm_release_file(p);
+    ps4_lock_release_file(p);
     ps4_trace_flog(p, "xclose", rc, 0, 0);
     return rc;
 }
@@ -972,12 +996,145 @@ static int ps4_trace_xfilesize(sqlite3_file* f, sqlite3_int64* size)
     return SQLITE_OK;
 }
 
+
+/* Process-local database locking. Orbis runs one application at a time and
+ * every SQLite user (Kodi, add-ons, Python) lives in this process, so POSIX
+ * file locks are replaced by an in-process manager with the same semantics
+ * as SQLite's unix VFS. This also stops the unix-dotfile <db>.lock
+ * directories, which leaked sandbox quota and serialized connections:
+ * unix-dotfile allows only one connection to hold any lock at a time. */
+#define PS4_LOCK_MAX_ENTRIES 16
+#define PS4_LOCK_MAX_HOLDERS 16
+
+typedef struct {
+    ps4_trace_file* file;
+    int level; /* 0 none, 1 shared, 2 reserved, 3 pending, 4 exclusive */
+} ps4_lock_holder;
+
+typedef struct {
+    int used;
+    int refs;
+    char path[256];
+    ps4_lock_holder holders[PS4_LOCK_MAX_HOLDERS];
+    int nHolders;
+} ps4_lock_entry;
+
+static ps4_lock_entry g_ps4_locks[PS4_LOCK_MAX_ENTRIES];
+static pthread_mutex_t g_ps4_lock_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+/* Caller must hold g_ps4_lock_mutex. Returns entry index or -1. */
+static int ps4_lock_find(const char* path, int create)
+{
+    int i;
+    int freeSlot = -1;
+    if (!path || strlen(path) >= sizeof(g_ps4_locks[0].path))
+        return -1;
+    for (i = 0; i < PS4_LOCK_MAX_ENTRIES; i++) {
+        if (!g_ps4_locks[i].used) {
+            if (freeSlot < 0)
+                freeSlot = i;
+            continue;
+        }
+        if (strcmp(g_ps4_locks[i].path, path) == 0)
+            return i;
+    }
+    if (!create || freeSlot < 0)
+        return -1;
+    memset(&g_ps4_locks[freeSlot], 0, sizeof(g_ps4_locks[freeSlot]));
+    g_ps4_locks[freeSlot].used = 1;
+    snprintf(g_ps4_locks[freeSlot].path, sizeof(g_ps4_locks[freeSlot].path), "%s", path);
+    return freeSlot;
+}
+
+/* Caller must hold g_ps4_lock_mutex. */
+static ps4_lock_holder* ps4_lock_own(ps4_lock_entry* e, ps4_trace_file* p)
+{
+    int i;
+    for (i = 0; i < e->nHolders; i++)
+        if (e->holders[i].file == p)
+            return &e->holders[i];
+    return NULL;
+}
+
+static void ps4_lock_release_file(ps4_trace_file* p)
+{
+    ps4_lock_entry* e;
+    ps4_lock_holder* own;
+    if (p->lockEntry < 0)
+        return;
+    pthread_mutex_lock(&g_ps4_lock_mutex);
+    e = &g_ps4_locks[p->lockEntry];
+    if (e->used) {
+        own = ps4_lock_own(e, p);
+        if (own)
+            *own = e->holders[--e->nHolders];
+        if (--e->refs <= 0)
+            memset(e, 0, sizeof(*e));
+    }
+    p->lockEntry = -1;
+    pthread_mutex_unlock(&g_ps4_lock_mutex);
+}
+
+/* SQLite unix-VFS semantics: SHARED is compatible with SHARED, PENDING blocks
+ * new SHARED, RESERVED/PENDING/EXCLUSIVE are exclusive among themselves and
+ * EXCLUSIVE waits for every other holder. Re-locking by the same open file is
+ * idempotent and unlocking sets the file's level (0 releases). */
+static int ps4_lock_set(ps4_trace_file* p, int level)
+{
+    ps4_lock_entry* e;
+    ps4_lock_holder* own;
+    int idx;
+    int i;
+    pthread_mutex_lock(&g_ps4_lock_mutex);
+    idx = ps4_lock_find(p->name, 1);
+    if (idx < 0) {
+        pthread_mutex_unlock(&g_ps4_lock_mutex);
+        return SQLITE_BUSY;
+    }
+    e = &g_ps4_locks[idx];
+    own = ps4_lock_own(e, p);
+    if (level > 0) {
+        if (own && own->level >= level)
+            goto done; /* idempotent */
+        for (i = 0; i < e->nHolders; i++) {
+            const ps4_lock_holder* h = &e->holders[i];
+            if (h->file == p)
+                continue;
+            if ((level == 1 && h->level >= 3) || (level >= 2 && level <= 3 && h->level >= 2) ||
+                (level == 4 && h->level >= 1)) {
+                pthread_mutex_unlock(&g_ps4_lock_mutex);
+                return SQLITE_BUSY;
+            }
+        }
+        if (own) {
+            own->level = level;
+        } else if (e->nHolders < PS4_LOCK_MAX_HOLDERS) {
+            e->holders[e->nHolders].file = p;
+            e->holders[e->nHolders].level = level;
+            e->nHolders++;
+        } else {
+            pthread_mutex_unlock(&g_ps4_lock_mutex);
+            return SQLITE_BUSY;
+        }
+        if (p->lockEntry < 0) {
+            p->lockEntry = idx;
+            e->refs++;
+        }
+    } else if (own) {
+        if (level == 0)
+            *own = e->holders[--e->nHolders];
+        else
+            own->level = level;
+    }
+done:
+    pthread_mutex_unlock(&g_ps4_lock_mutex);
+    return SQLITE_OK;
+}
+
 static int ps4_trace_xlock(sqlite3_file* f, int level)
 {
     ps4_trace_file* p = (ps4_trace_file*)f;
-    int rc = p->child->pMethods->xLock(p->child, level);
-    /* Log only failures: with the dotfile VFS a stale <db>.lock directory
-     * makes every retry return SQLITE_BUSY (5), which is the splash hang. */
+    int rc = ps4_lock_set(p, level);
     if (rc != SQLITE_OK)
         ps4_trace_flog(p, "xlock-fail", rc, level, 0);
     return rc;
@@ -986,7 +1143,7 @@ static int ps4_trace_xlock(sqlite3_file* f, int level)
 static int ps4_trace_xunlock(sqlite3_file* f, int level)
 {
     ps4_trace_file* p = (ps4_trace_file*)f;
-    int rc = p->child->pMethods->xUnlock(p->child, level);
+    int rc = ps4_lock_set(p, level);
     if (rc != SQLITE_OK)
         ps4_trace_flog(p, "xunlock-fail", rc, level, 0);
     return rc;
@@ -995,10 +1152,18 @@ static int ps4_trace_xunlock(sqlite3_file* f, int level)
 static int ps4_trace_xcheckreservedlock(sqlite3_file* f, int* res)
 {
     ps4_trace_file* p = (ps4_trace_file*)f;
-    int rc = p->child->pMethods->xCheckReservedLock(p->child, res);
-    if (rc != SQLITE_OK)
-        ps4_trace_flog(p, "xcheckreserved-fail", rc, *res, 0);
-    return rc;
+    int idx;
+    int i;
+    *res = 0;
+    pthread_mutex_lock(&g_ps4_lock_mutex);
+    idx = ps4_lock_find(p->name, 0);
+    if (idx >= 0) {
+        for (i = 0; i < g_ps4_locks[idx].nHolders; i++)
+            if (g_ps4_locks[idx].holders[i].level >= 2)
+                *res = 1;
+    }
+    pthread_mutex_unlock(&g_ps4_lock_mutex);
+    return SQLITE_OK;
 }
 
 static int ps4_trace_xfilecontrol(sqlite3_file* f, int op, void* arg)
@@ -1019,29 +1184,212 @@ static int ps4_trace_xdevicechar(sqlite3_file* f)
     return p->child->pMethods->xDeviceCharacteristics(p->child);
 }
 
+
+/* Process-local WAL shared memory. The console is a single process, so
+ * the wal-index can live in malloc'd regions coordinated by mutexes
+ * instead of an -shm file mapped with mmap()+fcntl (file-backed shared
+ * mappings are not reliable on Orbis). Locking is try-only per slot:
+ * conflicts return SQLITE_BUSY and SQLite's busy handler retries. */
+#define PS4_SHM_MAX_ENTRIES 8
+#define PS4_SHM_MAX_REGIONS 64
+#define PS4_SHM_NLOCK 8
+
+/* Lock state per slot mirrors OFD file locks: the holder is the open
+ * file (connection), re-locking by the same file is idempotent, and an
+ * exclusive request conflicts with any other holder. */
+typedef struct {
+    ps4_trace_file* file;
+    int excl;
+} ps4_shm_holder;
+
+typedef struct {
+    ps4_shm_holder holders[16];
+    int nHolders;
+} ps4_shm_slot;
+
+typedef struct {
+    int used;
+    int refs;
+    char path[256];
+    int regionSize;
+    void* regions[PS4_SHM_MAX_REGIONS];
+    int nRegions;
+    ps4_shm_slot locks[PS4_SHM_NLOCK];
+} ps4_shm_entry;
+
+static ps4_shm_entry g_ps4_shm[PS4_SHM_MAX_ENTRIES];
+static pthread_mutex_t g_ps4_shm_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+/* Caller must hold g_ps4_shm_mutex. Returns entry index or -1. */
+static int ps4_shm_find(const char* path, int create)
+{
+    int i;
+    int freeSlot = -1;
+    if (!path || strlen(path) >= sizeof(g_ps4_shm[0].path))
+        return -1;
+    for (i = 0; i < PS4_SHM_MAX_ENTRIES; i++) {
+        if (!g_ps4_shm[i].used) {
+            if (freeSlot < 0)
+                freeSlot = i;
+            continue;
+        }
+        if (strcmp(g_ps4_shm[i].path, path) == 0)
+            return i;
+    }
+    if (!create || freeSlot < 0)
+        return -1;
+    memset(&g_ps4_shm[freeSlot], 0, sizeof(g_ps4_shm[freeSlot]));
+    g_ps4_shm[freeSlot].used = 1;
+    snprintf(g_ps4_shm[freeSlot].path, sizeof(g_ps4_shm[freeSlot].path), "%s", path);
+    return freeSlot;
+}
+
+static void ps4_shm_release_file(ps4_trace_file* p)
+{
+    ps4_shm_entry* e;
+    int i;
+    if (p->shmEntry < 0)
+        return;
+    pthread_mutex_lock(&g_ps4_shm_mutex);
+    e = &g_ps4_shm[p->shmEntry];
+    if (e->used && --e->refs <= 0) {
+        for (i = 0; i < e->nRegions; i++)
+            free(e->regions[i]);
+        memset(e, 0, sizeof(*e));
+    }
+    p->shmEntry = -1;
+    pthread_mutex_unlock(&g_ps4_shm_mutex);
+}
+
 static int ps4_trace_xshmmap(sqlite3_file* f, int region, int sz, int w,
-                             volatile void** pm)
+                              volatile void** pm)
 {
     ps4_trace_file* p = (ps4_trace_file*)f;
-    return p->child->pMethods->xShmMap(p->child, region, sz, w, pm);
+    ps4_shm_entry* e;
+    int idx;
+    int i;
+    if (pm == NULL)
+        return SQLITE_NOMEM;
+    *pm = NULL;
+    if (region < 0 || region >= PS4_SHM_MAX_REGIONS || sz <= 0 || sz > (1 << 20))
+        return SQLITE_NOMEM;
+    pthread_mutex_lock(&g_ps4_shm_mutex);
+    idx = ps4_shm_find(p->name, 1);
+    if (idx < 0) {
+        pthread_mutex_unlock(&g_ps4_shm_mutex);
+        return p->child->pMethods->xShmMap(p->child, region, sz, w, pm);
+    }
+    e = &g_ps4_shm[idx];
+    if (e->regionSize == 0)
+        e->regionSize = sz;
+    else if (e->regionSize != sz) {
+        pthread_mutex_unlock(&g_ps4_shm_mutex);
+        return SQLITE_NOMEM;
+    }
+    if (region >= e->nRegions) {
+        if (!w) {
+            pthread_mutex_unlock(&g_ps4_shm_mutex);
+            return SQLITE_OK;
+        }
+        for (i = e->nRegions; i <= region; i++) {
+            e->regions[i] = calloc(1, (size_t)sz);
+            if (e->regions[i] == NULL) {
+                pthread_mutex_unlock(&g_ps4_shm_mutex);
+                return SQLITE_NOMEM;
+            }
+            e->nRegions = i + 1;
+        }
+    }
+    if (p->shmEntry < 0) {
+        p->shmEntry = idx;
+        e->refs++;
+    }
+    *pm = e->regions[region];
+    pthread_mutex_unlock(&g_ps4_shm_mutex);
+    return SQLITE_OK;
 }
 
 static int ps4_trace_xshmlock(sqlite3_file* f, int off, int n, int flags)
 {
     ps4_trace_file* p = (ps4_trace_file*)f;
-    return p->child->pMethods->xShmLock(p->child, off, n, flags);
+    ps4_shm_entry* e;
+    ps4_shm_slot* slot;
+    int i;
+    int j;
+    int idx;
+    if (off < 0 || n <= 0 || off + n > PS4_SHM_NLOCK)
+        return SQLITE_NOMEM;
+    pthread_mutex_lock(&g_ps4_shm_mutex);
+    idx = ps4_shm_find(p->name, 1);
+    if (idx < 0) {
+        pthread_mutex_unlock(&g_ps4_shm_mutex);
+        return p->child->pMethods->xShmLock(p->child, off, n, flags);
+    }
+    e = &g_ps4_shm[idx];
+    if (flags & SQLITE_SHM_UNLOCK) {
+        for (i = off; i < off + n; i++) {
+            slot = &e->locks[i];
+            for (j = 0; j < slot->nHolders; j++) {
+                if (slot->holders[j].file == p &&
+                    ((flags & SQLITE_SHM_EXCLUSIVE) ? slot->holders[j].excl
+                                                    : !slot->holders[j].excl)) {
+                    slot->holders[j] = slot->holders[slot->nHolders - 1];
+                    slot->nHolders--;
+                    break;
+                }
+            }
+        }
+        pthread_mutex_unlock(&g_ps4_shm_mutex);
+        return SQLITE_OK;
+    }
+    for (i = off; i < off + n; i++) {
+        slot = &e->locks[i];
+        for (j = 0; j < slot->nHolders; j++) {
+            if (slot->holders[j].file == p)
+                continue;
+            if ((flags & SQLITE_SHM_EXCLUSIVE) || slot->holders[j].excl) {
+                pthread_mutex_unlock(&g_ps4_shm_mutex);
+                return SQLITE_BUSY;
+            }
+        }
+    }
+    for (i = off; i < off + n; i++) {
+        int held = 0;
+        slot = &e->locks[i];
+        for (j = 0; j < slot->nHolders; j++) {
+            if (slot->holders[j].file != p)
+                continue;
+            held = 1;
+            if (flags & SQLITE_SHM_EXCLUSIVE)
+                slot->holders[j].excl = 1;
+            break;
+        }
+        if (!held && slot->nHolders < 16) {
+            slot->holders[slot->nHolders].file = p;
+            slot->holders[slot->nHolders].excl =
+                (flags & SQLITE_SHM_EXCLUSIVE) != 0;
+            slot->nHolders++;
+        }
+    }
+    if (p->shmEntry < 0) {
+        p->shmEntry = idx;
+        e->refs++;
+    }
+    pthread_mutex_unlock(&g_ps4_shm_mutex);
+    return SQLITE_OK;
 }
 
 static void ps4_trace_xshmbarrier(sqlite3_file* f)
 {
-    ps4_trace_file* p = (ps4_trace_file*)f;
-    p->child->pMethods->xShmBarrier(p->child);
+    (void)f;
+    __sync_synchronize();
 }
 
 static int ps4_trace_xshmunmap(sqlite3_file* f, int region)
 {
-    ps4_trace_file* p = (ps4_trace_file*)f;
-    return p->child->pMethods->xShmUnmap(p->child, region);
+    (void)f;
+    (void)region;
+    return SQLITE_OK; /* regions are freed when the last file closes */
 }
 
 static int ps4_trace_xfetch(sqlite3_file* f, sqlite3_int64 ofst, int amt, void** pm)
@@ -1070,6 +1418,8 @@ static int ps4_trace_open(sqlite3_vfs* v, const char* zName, sqlite3_file* f,
     if (rc == SQLITE_OK && childf->pMethods) {
         ps4_trace_file* p = (ps4_trace_file*)f;
         p->child = childf;
+        p->shmEntry = -1;
+        p->lockEntry = -1;
         p->serial = ++g_ps4_trace_serial;
         snprintf(p->name, sizeof(p->name), "%s", zName ? zName : "");
         ps4_size_init_from_path(zName);

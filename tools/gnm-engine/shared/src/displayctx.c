@@ -47,7 +47,8 @@ static int find_system_videoout_handle(void) {
 	OrbisKernelModule mods[256];
 	size_t avail = 0;
 	int mlrc = sceKernelGetModuleList(mods, 256, &avail);
-	glShimLog("display: modulelist rc=%d avail=%zu", mlrc, avail);
+	if (glShimLog)
+		glShimLog("display: modulelist rc=%d avail=%zu", mlrc, avail);
 	if (mlrc != 0)
 		return -1;
 	int foundmod = 0;
@@ -57,7 +58,8 @@ static int find_system_videoout_handle(void) {
 		info.size = sizeof(info);
 		if (sceKernelGetModuleInfo(mods[i], &info) != 0)
 			continue;
-		glShimLog("display: module[%zu] %s", i, info.name);
+		if (glShimLog)
+			glShimLog("display: module[%zu] %s", i, info.name);
 		if (!strstr(info.name, "libSceVideoOut"))
 			continue;
 		foundmod = 1;
@@ -65,8 +67,9 @@ static int find_system_videoout_handle(void) {
 			continue;
 		const uint8_t* base = (const uint8_t*)info.segmentInfo[0].address;
 		const uint8_t* end = base + info.segmentInfo[0].size;
-		glShimLog("display: found %s base=%p size=%u", info.name, (void*)base,
-			  info.segmentInfo[0].size);
+		if (glShimLog)
+			glShimLog("display: found %s base=%p size=%u", info.name, (void*)base,
+				  info.segmentInfo[0].size);
 		for (const uint8_t* p = base; p + 9 <= end; p++) {
 			if (p[0] != 0x8B || p[1] != 0x3D || p[6] != 0x45 ||
 			    p[7] != 0x31 || p[8] != 0xFF)
@@ -86,19 +89,21 @@ static int find_system_videoout_handle(void) {
 			memcpy(&handle, (const void*)targetaddr, sizeof(handle));
 			if (handle <= 0)
 				continue;
-			glShimLog("display: videoout global at %p value=%d",
-				  (void*)targetaddr, handle);
+			if (glShimLog)
+				glShimLog("display: videoout global at %p value=%d",
+					  (void*)targetaddr, handle);
 			OrbisVideoOutResolutionStatus st;
 			memset(&st, 0, sizeof(st));
 			int rc = sceVideoOutGetResolutionStatus(handle, &st);
-			glShimLog("display: handle %d resolution rc=%d %ux%u refresh=%llu flags=%04x",
-				  handle, rc, st.width, st.height,
-				  (unsigned long long)st.refreshRate, st.flags);
+			if (glShimLog)
+				glShimLog("display: handle %d resolution rc=%d %ux%u refresh=%llu flags=%04x",
+					  handle, rc, st.width, st.height,
+					  (unsigned long long)st.refreshRate, st.flags);
 			if (rc == 0 && st.width > 0 && st.height > 0)
 				return handle;
 		}
 	}
-	if (!foundmod)
+	if (!foundmod && glShimLog)
 		glShimLog("display: libSceVideoOut not found in module list");
 	return -1;
 }

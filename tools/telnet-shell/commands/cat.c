@@ -42,6 +42,7 @@ main_cat(int argc, char **argv) {
       perror(argv[i]);
     } else {
       cat(fp);
+      fclose(fp);
     }
     
     free(path);

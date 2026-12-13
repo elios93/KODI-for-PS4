@@ -63,6 +63,9 @@ extern "C"
   void* ps4_bulk_alloc_ex(size_t bytes, const char* tag, unsigned flags, int domain);
   void* ps4_bulk_realloc(void* ptr, size_t bytes, const char* tag);
   void ps4_bulk_free(void* ptr);
+  /* Requested size of a bulk allocation, or 0 when ptr is not a valid bulk
+   * allocation.  Validates alignment and mapping before dereferencing. */
+  size_t ps4_bulk_usable_size(void* ptr);
 
   void ps4_bulk_trim();
   size_t ps4_bulk_used(int domain);
