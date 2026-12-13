@@ -7,7 +7,7 @@ official **22.0-RC2 Piers** release
 ## [0.1.6-alpha-1] — 2026-12-13 — source snapshot
 
 Source-only pre-release; not a binary release. The latest validated local
-candidate is `0.1.4ch` (diag), not published. Planned binary label for
+candidate is `0.1.4cj` (diag), not published. Planned binary label for
 this source line is `0.1.6a1`.
 
 - Completes the embedded Python module set (libffi/`_ctypes` with working
