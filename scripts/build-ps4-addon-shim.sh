@@ -4,7 +4,8 @@
 #
 # Outputs (under build/ps4-addon-shim by default):
 #   libps4addonshim.a      strong malloc/free/... + 64-bit ABI probes
-#   ps4-addon-crt.o        module_start/.init_array + operator new/delete
+#   ps4-addon-crt.o        module_start/.init_array (C; see ps4-addon-crt.c)
+#   ps4-addon-newdelete.o  operator new/delete glue (thin C++ TU)
 #   crtprx.o               GoldHEN PRX entry
 #   libc-hostalloc.a       toolchain libc without its allocator objects
 #   ps4-addon-link.x       linker script with init/fini array bounds
@@ -37,16 +38,18 @@ command -v llvm-ar >/dev/null || die "llvm-ar not found"
 
 mkdir -p "$OUT"
 
-log "compilando shim"
-"$CXX" "${CXX_FLAGS[@]}" -std=c++17 -I "$REPO_ROOT/tools/ps4-addon-shim" \
-  -c "$REPO_ROOT/tools/ps4-addon-shim/ps4_shim_alloc.cpp" -o "$OUT/ps4_shim_alloc.o"
+log "compilando shim (C)"
+"$CC" "${C_FLAGS[@]}" -I "$REPO_ROOT/tools/ps4-addon-shim" \
+  -c "$REPO_ROOT/tools/ps4-addon-shim/ps4_shim_alloc.c" -o "$OUT/ps4_shim_alloc.o"
 "$CC" --target="$TARGET" -c "$REPO_ROOT/tools/ps4-addon-shim/ps4_shim_bits.S" \
   -o "$OUT/ps4_shim_bits.o"
 llvm-ar rcs "$OUT/libps4addonshim.a" "$OUT/ps4_shim_alloc.o" "$OUT/ps4_shim_bits.o"
 
-log "compilando CRT del add-on"
-"$CXX" "${CXX_FLAGS[@]}" -I "$REPO_ROOT/port/overlay/xbmc/platform/ps4" \
-  -c "$REPO_ROOT/scripts/ps4-addon-crt.cpp" -o "$OUT/ps4-addon-crt.o"
+log "compilando CRT del add-on (C)"
+"$CC" "${C_FLAGS[@]}" -I "$REPO_ROOT/port/overlay/xbmc/platform/ps4" \
+  -c "$REPO_ROOT/scripts/ps4-addon-crt.c" -o "$OUT/ps4-addon-crt.o"
+"$CXX" "${CXX_FLAGS[@]}" -c "$REPO_ROOT/scripts/ps4-addon-newdelete.cpp" \
+  -o "$OUT/ps4-addon-newdelete.o"
 "$CC" "${C_FLAGS[@]}" -c "$REPO_ROOT/tools/ps4-addon-shim/crtprx.c" \
   -o "$OUT/crtprx.o"
 
@@ -65,4 +68,5 @@ fi
 
 log "listo: $OUT"
 ls -l "$OUT/libps4addonshim.a" "$OUT/libc-hostalloc.a" \
-  "$OUT/ps4-addon-crt.o" "$OUT/crtprx.o" "$OUT/ps4-addon-link.x"
+  "$OUT/ps4-addon-crt.o" "$OUT/ps4-addon-newdelete.o" "$OUT/crtprx.o" \
+  "$OUT/ps4-addon-link.x"

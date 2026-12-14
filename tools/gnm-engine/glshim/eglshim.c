@@ -13,7 +13,6 @@
 
 static int g_inited;
 static EGLint g_error = EGL_SUCCESS;
-static EGLint g_interval;
 static EGLDisplay g_current_display = EGL_NO_DISPLAY;
 static EGLSurface g_current_draw = EGL_NO_SURFACE;
 static EGLSurface g_current_read = EGL_NO_SURFACE;
@@ -200,7 +199,10 @@ EGLBoolean eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
 
 EGLBoolean eglSwapInterval(EGLDisplay dpy, EGLint interval) {
 	(void)dpy;
-	g_interval = interval;
+	/* Swap interval is not implemented yet: the GNM submit path flips
+	 * vsync-bound regardless. Kept as a no-op (instead of dead state)
+	 * until GPU-02 measures flip pacing. */
+	(void)interval;
 	return EGL_TRUE;
 }
 

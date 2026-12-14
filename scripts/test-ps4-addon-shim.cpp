@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <malloc.h>
 
 static_assert(sizeof(PS4Addon::Allocator) == sizeof(ps4shim::Allocator),
               "host/shim allocator table size mismatch");
@@ -34,6 +35,7 @@ namespace
 int g_failures = 0;
 int g_hostAllocs = 0;
 int g_hostFrees = 0;
+int g_hostUsableCalls = 0;
 
 void Check(bool condition, const char* what)
 {
@@ -73,10 +75,18 @@ int HostPosixMemalign(void** memptr, std::size_t alignment, std::size_t size)
   return ::posix_memalign(memptr, alignment, size);
 }
 
+std::uint64_t HostUsableSize(void* ptr)
+{
+  ++g_hostUsableCalls;
+  return static_cast<std::uint64_t>(::malloc_usable_size(ptr));
+}
+
 ps4shim::Allocator MakeAllocator()
 {
   return ps4shim::Allocator{ps4shim::kAllocatorVersion, sizeof(ps4shim::Allocator),
-                            HostMalloc, HostFree, HostCalloc, HostRealloc, HostPosixMemalign};
+                            HostMalloc,   HostFree,        HostCalloc,       HostRealloc,
+                            HostPosixMemalign, HostUsableSize,
+                            nullptr, nullptr, nullptr, nullptr};
 }
 
 } // namespace
@@ -84,13 +94,19 @@ ps4shim::Allocator MakeAllocator()
 int main()
 {
   static_assert(sizeof(void*) == 8, "64-bit pointers");
-  static_assert(sizeof(ps4shim::Allocator) == 48, "allocator table size");
+  static_assert(sizeof(ps4shim::Allocator) == 88, "allocator table size");
+  static_assert(ps4shim::kAllocatorMinSize == 48, "v1 minimum table size");
 
   const std::uint64_t pattern = 0x1122334455667788ULL;
   Check(ps4shim::PointerBitsProbe(pattern) == pattern, "64-bit assembly round-trip");
 
   void* early = ps4shim::Malloc(48);
   Check(early != nullptr, "bootstrap malloc");
+  Check(ps4shim::IsBootstrapPointer(early), "bootstrap pointer recognised");
+  Check(ps4shim::UsableSize(early) == 48, "bootstrap usable size");
+  /* Overflow guard: a wrapped payload+size must never be handed out. */
+  Check(ps4shim::Malloc(static_cast<std::size_t>(-1)) == nullptr, "bootstrap overflow rejected");
+  Check(ps4shim::Malloc(128 * 1024) == nullptr, "oversized bootstrap rejected");
   Check((reinterpret_cast<std::uintptr_t>(early) & 15) == 0, "bootstrap alignment");
   std::memset(early, 0x5a, 48);
 
@@ -119,6 +135,8 @@ int main()
   void* host = ps4shim::Malloc(128);
   Check(host != nullptr, "host malloc");
   Check(g_hostAllocs == allocsBefore + 1, "host malloc called");
+  Check(!ps4shim::IsBootstrapPointer(host), "host pointer is not bootstrap");
+  Check(ps4shim::UsableSize(host) >= 128, "host usable size forwarded (v2 table)");
   ps4shim::Free(host);
   Check(g_hostFrees == 1, "host free called");
 
@@ -140,6 +158,18 @@ int main()
   ps4shim::Allocator bad{};
   bad.version = 99;
   Check(ps4shim::SetAllocator(&bad) != 0, "reject wrong allocator version");
+
+  /* A 48-byte v1 table (size field says 48) must leave the optional
+   * usable-size field unused even if memory beyond it contains a pointer. */
+  ps4shim::Allocator legacy = MakeAllocator();
+  legacy.size = ps4shim::kAllocatorMinSize;
+  Check(ps4shim::SetAllocator(&legacy) == 0, "install legacy 48-byte table");
+  const int usableBefore = g_hostUsableCalls;
+  void* legacyPtr = ps4shim::Malloc(64);
+  Check(legacyPtr != nullptr, "legacy table malloc");
+  Check(ps4shim::UsableSize(legacyPtr) == 0, "legacy table has no usable size");
+  Check(g_hostUsableCalls == usableBefore, "legacy table usable-size fn not called");
+  ps4shim::Free(legacyPtr);
 
   if (g_failures != 0)
   {

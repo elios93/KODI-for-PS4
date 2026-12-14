@@ -145,6 +145,7 @@ main_sfoinfo(int argc, char **argv) {
       perror(argv[i]);
     } else {
       sfoinfo(fp);
+      fclose(fp);
     }
     free(path);
   }

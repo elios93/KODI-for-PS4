@@ -36,6 +36,17 @@ _sqlite3 _sqlite/blob.c _sqlite/connection.c _sqlite/cursor.c _sqlite/microproto
 
 _ssl _ssl.c -I$(srcdir)/Modules
 _hashlib _hashopenssl.c -I$(srcdir)/Modules
+_ctypes _ctypes/_ctypes.c _ctypes/callbacks.c _ctypes/callproc.c _ctypes/cfield.c _ctypes/stgdict.c _ctypes/malloc_closure.c -I$(srcdir)/Modules
+_bz2 _bz2module.c
+_zoneinfo _zoneinfo.c
+_statistics _statisticsmodule.c
+_multibytecodec cjkcodecs/multibytecodec.c
+_codecs_cn cjkcodecs/_codecs_cn.c
+_codecs_hk cjkcodecs/_codecs_hk.c
+_codecs_iso2022 cjkcodecs/_codecs_iso2022.c
+_codecs_jp cjkcodecs/_codecs_jp.c
+_codecs_kr cjkcodecs/_codecs_kr.c
+_codecs_tw cjkcodecs/_codecs_tw.c
 
 pyexpat pyexpat.c
 _elementtree _elementtree.c

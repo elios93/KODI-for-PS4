@@ -89,6 +89,9 @@ int main_hexdump(int argc, char **argv) {
   }
 
   hexdump_file(fp);
+  if(fp != stdin) {
+    fclose(fp);
+  }
 
   return 0;
 }

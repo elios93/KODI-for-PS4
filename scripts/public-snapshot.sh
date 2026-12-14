@@ -48,6 +48,8 @@ RSYNC_EXCLUDES=(
   --exclude='*.pkg' --exclude='*.elf' --exclude='*.bin' --exclude='*.oelf'
   --exclude='*.gp4' --exclude='*.log' --exclude='.applied'
   --exclude='*.bak' --exclude='*.orig' --exclude='*.rej'
+  # Local build trees under tools/ are artifacts, never sources.
+  --exclude='build/'
   --exclude='.git/' --exclude='*~' --exclude='*.swp' --exclude='.DS_Store'
 )
 

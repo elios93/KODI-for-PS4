@@ -121,6 +121,18 @@ typedef struct  {
 } callframe_t;
 
 
+/* Bounded append: strncat's size argument is the maximum appended length,
+ * not the room left in the destination, so passing the buffer size can write
+ * past the end once the buffer is partly full. */
+static void
+append_bounded(char* dst, size_t dstsize, const char* src) {
+  const size_t len = strlen(dst);
+  if(len >= dstsize - 1 || !src) {
+    return;
+  }
+  strncat(dst, src, dstsize - len - 1);
+}
+
 /**
  * Log a backtrace to /dev/klog
  **/
@@ -139,7 +151,7 @@ klog_backtrace(const char* reason) {
 
   snprintf(buf, sizeof buf, "<118>[Crashlog]: %s\n", reason);
   
-  strncat(buf, "<118>[Crashlog]: Backtrace:\n", MAX_MESSAGE_SIZE);
+  append_bounded(buf, sizeof buf, "<118>[Crashlog]: Backtrace:\n");
   sceKernelBacktraceSelf(frames, sizeof frames, &nb_frames, 0);
   for(unsigned int i=0; i<nb_frames; i++) {
     memset(&info, 0, sizeof info);
@@ -148,16 +160,16 @@ klog_backtrace(const char* reason) {
     snprintf(temp, sizeof temp,
 	     "<118>[Crashlog]:   #%02d %32s: 0x%lx\n",
 	     i + 1, info.name, frames[i].pc - info.unk01 - 1);
-    strncat(buf, temp, MAX_MESSAGE_SIZE);
+    append_bounded(buf, sizeof buf, temp);
     
     snprintf(temp, sizeof temp,
 	     "0x%lx ", frames[i].pc - info.unk01 - 1);
-    strncat(addr2line, temp, sizeof addr2line - 1);
+    append_bounded(addr2line, sizeof addr2line, temp);
   }
 
-  strncat(buf, "<118>[Crashlog]: addr2line: ", MAX_MESSAGE_SIZE);
-  strncat(buf, addr2line, MAX_MESSAGE_SIZE);
-  strncat(buf, "\n", MAX_MESSAGE_SIZE);
+  append_bounded(buf, sizeof buf, "<118>[Crashlog]: addr2line: ");
+  append_bounded(buf, sizeof buf, addr2line);
+  append_bounded(buf, sizeof buf, "\n");
 
   buf[MAX_MESSAGE_SIZE+1] = '\n';
   buf[MAX_MESSAGE_SIZE+2] = '\0';

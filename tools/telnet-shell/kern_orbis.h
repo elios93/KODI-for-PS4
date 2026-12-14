@@ -27,5 +27,6 @@ int app_set_authid(uint64_t authid);
 int app_set_capabilities(uint64_t cas);
 
 int app_jailbreak(void);
+unsigned int app_libc_sw_version(void);
 
 long orbis_syscall(long sysno, ...);

@@ -65,7 +65,7 @@ age_minutes() {
 fetch_file() {
   local remote="$1" local="$2"
   mkdir -p "$(dirname "$local")"
-  if timeout 120 curl -s --max-time 110 "${FTP}${remote}" -o "$local"; then
+  if timeout 920 curl -s --max-time 900 "${FTP}${remote}" -o "$local"; then
     if [[ -s "$local" ]]; then
       ok "$(printf '%-44s' "$remote") $(stat -c%s "$local") bytes"
     else

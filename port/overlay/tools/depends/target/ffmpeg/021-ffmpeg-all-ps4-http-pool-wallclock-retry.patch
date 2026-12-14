@@ -1,0 +1,93 @@
+From: Kodi PS4 port
+Subject: [PATCH] ps4http: wall-clock pool TTL and first-read retry on pooled connections
+
+--- a/libavformat/ps4http.c
++++ b/libavformat/ps4http.c
+@@ -35,6 +35,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/time.h>
+ #include <unistd.h>
+ 
+ #include <orbis/Http.h>
+@@ -121,6 +122,7 @@
+      * A connection is returned here only after the response body reached a
+      * clean EOF; aborted/seeked requests are destroyed instead. */
+     int reusable;
++    int from_pool;
+     char* origin;
+     uint8_t* read_guard;
+     size_t read_guard_size;
+@@ -189,13 +191,24 @@
+     return origin;
+ }
+ 
++/* Pool expiry must use wall time: av_gettime_relative() is
++ * CLOCK_MONOTONIC, which advances 6-15x slower than wall time on Orbis
++ * (measured on console), stretching the 15 s TTL to 90-225 s and reusing
++ * connections the CDN has long closed.  gettimeofday is wall-correct. */
++static int64_t ps4http_now_us(void)
++{
++    struct timeval tv;
++    gettimeofday(&tv, NULL);
++    return (int64_t)tv.tv_sec * 1000000LL + (int64_t)tv.tv_usec;
++}
++
+ static int32_t ps4http_pool_get(const char* origin)
+ {
+     if (!origin)
+         return -1;
+     int32_t conn = -1;
+     int32_t expired = -1;
+-    const int64_t now = av_gettime_relative();
++    const int64_t now = ps4http_now_us();
+ 
+     pthread_mutex_lock(&g_ps4HttpPoolLock);
+     for (int i = 0; i < PS4HTTP_POOL_SIZE; i++)
+@@ -238,7 +251,7 @@
+         return;
+     }
+ 
+-    const int64_t now = av_gettime_relative();
++    const int64_t now = ps4http_now_us();
+     pthread_mutex_lock(&g_ps4HttpPoolLock);
+     int slot = -1;
+     int oldest = 0;
+@@ -374,6 +387,7 @@
+ 
+     int32_t conn = use_pool ? ps4http_pool_get(s->origin) : -1;
+     const int from_pool = conn > 0;
++    s->from_pool = from_pool;
+     if (conn < 0)
+     {
+         conn = sceHttpCreateConnectionWithURL(s->tpl, s->url, 1);
+@@ -539,6 +553,7 @@
+     s->last_error = 0;
+     s->eof = 0;
+     s->reusable = 0;
++    s->from_pool = 0;
+ 
+     ps4http_log("open enter flags=0x%x url=%.200s", flags, url);
+ 
+@@ -679,6 +694,20 @@
+     if (n < 0)
+     {
+         s->last_error = n;
++        if (s->from_pool && s->reads <= 1 && s->bytes == 0)
++        {
++            /* The pooled connection was closed by the peer while idle and
++             * the send went into a dead socket: retry once on a fresh
++             * connection at the same range instead of failing the segment.
++             * No bytes were consumed yet, so replaying is safe. */
++            ps4http_log("read first-read error on pooled conn=%d, retry fresh", s->conn);
++            s->reusable = 0;
++            ps4http_close_request(s);
++            const int retry = ps4http_send(s, s->pos);
++            if (retry < 0)
++                return retry;
++            return ps4http_read(h, buf, size);
++        }
+         ps4http_log("read error=0x%08x req=%d size=%d reads=%u pos=%" PRId64,
+                     (unsigned)n, s->req, size, s->reads, s->pos);
+         av_log(h, AV_LOG_ERROR, "PS4HTTP read error 0x%08x\n", (unsigned)n);

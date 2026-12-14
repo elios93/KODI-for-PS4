@@ -23,7 +23,16 @@ along with this program; see the file COPYING. If not, see
 #include "../netio.h"
 #endif
 
+/* Raw __sysctl (syscall 202) bypassing the Orbis libc stub, which always
+ * returns -1 without setting errno.  Returns 0 on success, -1 with errno
+ * set on failure.  shell_sysctlbyname resolves dotted names through the
+ * kernel's CTL_SYSCTL_NAME2OID node (no hard-coded MIB numbers). */
+int shell_sysctl(const int *mib, unsigned int len, void *oldp, size_t *oldlenp,
+                 const void *newp, size_t newlen);
+int shell_sysctlbyname(const char *name, void *oldp, size_t *oldlenp,
+                       const void *newp, size_t newlen);
+
 char* get_workdir(void);
-char* normpath(const char *path);
+char* normpath(const char *path, char *buf, size_t bufsize);
 char* abspath(const char *relpath);
 void hexdump(void *data, size_t size);

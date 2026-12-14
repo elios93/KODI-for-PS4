@@ -613,20 +613,22 @@ static int cpu_read(uint64_t out[CPU_CORES][CPU_STATES]) {
 }
 
 static void cpu_log_cores(void) {
-	int pct[CPU_CORES];
+	/* g_cpu_cores is shared with other threads; initialise pct so a racing
+	 * core count can never print uninitialised values. */
+	int pct[CPU_CORES] = {0};
 	if (cpu_read_all_pct(pct) == 0) {
 		static int logged;
 		if (!logged) {
 			slog("cpu: source=sceKernelGetCpuUsageAll cores=%d", g_cpu_cores);
 			logged = 1;
 		}
-		char line[256];
+		char line[256] = {0};
 		int off = 0;
-		for (int i = 0; i < g_cpu_cores; i++) {
+		for (int i = 0; i < g_cpu_cores && i < CPU_CORES; i++) {
+			if (off < 0 || off >= (int)sizeof(line) - 16)
+				break;
 			off += snprintf(line + off, sizeof(line) - (size_t)off, " c%d %d", i,
 					pct[i]);
-			if (off >= (int)sizeof(line) - 16)
-				break;
 		}
 		slog("cpu:%s %%", line);
 		return;
@@ -3112,7 +3114,7 @@ void glUniform4fv(GLint location, GLsizei count, const GLfloat* value) {
 		}
 	}
 	uint8_t* d = uniform_ptr(location, (size_t)count * 16);
-	if (d)
+	if (d && value && count > 0)
 		memcpy(d, value, (size_t)count * 16);
 }
 static int yuv_debug_mode(void) {
@@ -3186,7 +3188,8 @@ void glUniformMatrix4fv(GLint location, GLsizei count, GLboolean transpose,
 	    p && p->has_yuvmat
 		? (GLint)(p->yuvmat_off + (p->yuvmat_stage ? 0x20000u : 0u))
 		: -1;
-	if (p && p->has_yuvmat && location == yuvloc && yuvmat_transpose_enabled()) {
+	if (p && p->has_yuvmat && value && location == yuvloc &&
+	    yuvmat_transpose_enabled()) {
 		for (GLsizei i = 0; i < count; i++) {
 			const float* m = value + (size_t)i * 16;
 			float t[16];
@@ -3197,7 +3200,8 @@ void glUniformMatrix4fv(GLint location, GLsizei count, GLboolean transpose,
 		}
 		return;
 	}
-	memcpy(d, value, (size_t)count * 64);
+	if (d && value && count > 0)
+		memcpy(d, value, (size_t)count * 64);
 }
 void glUniformMatrix3fv(GLint location, GLsizei count, GLboolean transpose,
 			const GLfloat* value) {

@@ -42,8 +42,8 @@ semantics.
   `create_instance`, `destroy_instance`, `destroy`. Each module must
   receive its own interface and instance handle.
 - **Python add-ons:** CPython 3.14.6, stdlib, services and plugins;
-  `PYTHONDONTWRITEBYTECODE=1` avoids a known `.pyc`/heap interaction on
-  this allocator.
+  bytecode (`.pyc`) caching is on by default (opt-out: `PS4_NO_PYC=1` or
+  `/data/kodi-ps4/python-no-pyc`).
 - **Repositories and dependencies:** install, update, remove and version
   checks must work through Kodi's own add-on manager.
 - **DRM/inputstream:** treated as contract loads; no provider-specific

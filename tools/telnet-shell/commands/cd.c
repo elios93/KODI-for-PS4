@@ -30,7 +30,8 @@ along with this program; see the file COPYING. If not, see
  **/
 int
 main_cd(int argc, char **argv) {
-  char *old = strdup(getenv("PWD"));
+  const char *oldpwd = getenv("PWD");
+  char *old = oldpwd ? strdup(oldpwd) : NULL;
   char *new = NULL;
   
   if(argc <= 1) {
@@ -43,7 +44,7 @@ main_cd(int argc, char **argv) {
     new = argv[1];
   }
 
-  if(!new[0]) {
+  if(!new || !new[0]) {
     new = "/";
   }
 

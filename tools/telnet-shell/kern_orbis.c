@@ -322,7 +322,17 @@ kern_get_offsets(struct kern_offset *kern, unsigned int sw_ver) {
     kern->copyin = (void *)(base + K900_COPYIN);
     kern->copyout = (void *)(base + K900_COPYOUT);
     break;
-    
+
+  case 0x1001: /* 10.01 (BCD major/minor bytes, like every other case):
+                  prison0/rootvnode only; copyin/copyout stay NULL so
+                  the attribute helpers fail cleanly with EFAULT instead of
+                  calling through a zero pointer. */
+    base = &((unsigned char *)read_msr(0xC0000082))[-K1001_XFAST_SYSCALL];
+    ptr = (unsigned char *)base;
+    kern->prison0 = (void **)&ptr[K1001_PRISON_0];
+    kern->root_vnode = (void **)&ptr[K1001_ROOTVNODE];
+    break;
+
   default:
     return -1;
   }
@@ -439,7 +449,9 @@ kexec_set_capabilities(struct thread *td, struct kexec_ctx *ctx) {
 }
 
 
-char* sceKernelGetFsSandboxRandomWord();
+#if defined(__ORBIS__)
+#include <orbis/libkernel.h>
+#endif
 
 
 static unsigned int
@@ -453,15 +465,40 @@ libc_sw_version(void) {
     return ver;
   }
 
+#if defined(__ORBIS__)
+  /* Official version source first: the u16 at offset 0x374 of the
+   * system libc.sprx does not decode to a known sw_ver on 10.01
+   * (jailbreak failed EFAULT with the offsets case never selected).
+   * Version carries BCD major/minor bytes (10.01 -> 0x1001xxxx), and
+   * the offset tables key on (major_byte << 8) | minor_byte. */
+  {
+    OrbisKernelSwVersion version;
+    memset(&version, 0, sizeof(version));
+    version.Size = sizeof(version);
+    if(sceKernelGetSystemSwVersion(&version) == 0 && version.Version != 0) {
+      ver = (unsigned int)(((version.Version >> 24) & 0xFF) << 8 |
+                             ((version.Version >> 16) & 0xFF));
+      if(ver) {
+        return ver;
+      }
+    }
+  }
+#endif
+
   snprintf(path, sizeof(path), "/%s/%s", sceKernelGetFsSandboxRandomWord(),
                                          "common/lib/libc.sprx");
   
-  if(!(fd = open(path, O_RDONLY))) {
+  if((fd = open(path, O_RDONLY)) < 0) {
     return 0;
   }
 
-  lseek(fd, 0x374, SEEK_CUR);
-  read(fd, &ver, 2);
+  {
+    unsigned short version = 0;
+    lseek(fd, 0x374, SEEK_CUR);
+    if(read(fd, &version, 2) == 2) {
+      ver = version;
+    }
+  }
   close(fd);
   
   return ver;
@@ -574,5 +611,11 @@ app_jailbreak(void) {
   }
 
   return 0;
+}
+
+
+unsigned int
+app_libc_sw_version(void) {
+  return libc_sw_version();
 }
 

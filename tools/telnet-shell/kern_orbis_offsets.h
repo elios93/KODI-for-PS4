@@ -55,6 +55,7 @@ along with this program; see the file COPYING. If not, see
 #define K751_XFAST_SYSCALL         0x000001C0
 #define K755_XFAST_SYSCALL         0x000001C0
 #define K900_XFAST_SYSCALL         0x000001C0
+#define K1001_XFAST_SYSCALL        0x000001C0
 
 #define K350_PRISON_0              0x00EF5A00
 #define K355_PRISON_0              0x00EF5A00
@@ -93,6 +94,7 @@ along with this program; see the file COPYING. If not, see
 #define K751_PRISON_0              0x0113B728
 #define K755_PRISON_0              0x0113B728
 #define K900_PRISON_0              0x0111F870
+#define K1001_PRISON_0             0x0111B8B0
 
 #define K350_ROOTVNODE             0x01963000
 #define K355_ROOTVNODE             0x01963040
@@ -131,6 +133,7 @@ along with this program; see the file COPYING. If not, see
 #define K751_ROOTVNODE             0x01B463E0
 #define K755_ROOTVNODE             0x01B463E0
 #define K900_ROOTVNODE             0x021EFF20
+#define K1001_ROOTVNODE            0x01B25BD0
 
 #define K350_COPYIN                0x003B92A0
 #define K355_COPYIN                0x003B96E0

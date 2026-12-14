@@ -2,7 +2,7 @@
 """Create a PS4 add-on linker script with init/fini array boundaries.
 
 The Orbis SDK's link.x places .init_array and .fini_array but does not
-export __init_array_start/__init_array_end.  scripts/ps4-addon-crt.cpp
+export __init_array_start/__init_array_end.  scripts/ps4-addon-crt.c
 needs those symbols to run the C++ static constructors before the add-on's
 module_start() returns.
 

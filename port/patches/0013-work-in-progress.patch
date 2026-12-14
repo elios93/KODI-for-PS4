@@ -1,8 +1,8 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index d5541cd4c0..1c86cc7f4a 100644
+index d5541cd4c0..88b21ab4a1 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -98,6 +98,26 @@ core_find_versions()
+@@ -98,6 +98,63 @@ core_find_versions()
  if(CORE_PLATFORM_NAME STREQUAL "ps4")
    # Marks the port for the code that is specific to the PS4.
    add_definitions(-DTARGET_PS4)
@@ -25,11 +25,48 @@ index d5541cd4c0..1c86cc7f4a 100644
 +                   -Wl,--wrap=send -Wl,--wrap=recv -Wl,--wrap=sendto
 +                   -Wl,--wrap=recvfrom -Wl,--wrap=sendmsg -Wl,--wrap=recvmsg
 +                   -Wl,--wrap=sendfile -Wl,--wrap=clock_nanosleep
-+                   -Wl,--wrap=sysconf)
++                   -Wl,--wrap=clock_gettime -Wl,--wrap=sysconf
++                   -Wl,--wrap=sysctl -Wl,--wrap=sysctlbyname
++                   -Wl,--wrap=dlopen -Wl,--wrap=dlsym -Wl,--wrap=dlclose
++                   -Wl,--wrap=dlerror)
++  # ctypes' PyDLL(None) resolves Python/C symbols via dlsym(RTLD_DEFAULT);
++  # export the Python API (and common C names add-ons may seek) so the
++  # main program can answer them. Pattern exports only: a plain
++  # --export-dynamic would also retain GC'd diagnostic code (GLUtils)
++  # whose GL/EGL references the glshim never implemented.
++  add_link_options("-Wl,--export-dynamic-symbol=Py*"
++                   "-Wl,--export-dynamic-symbol=_Py*"
++                   -Wl,--export-dynamic-symbol=malloc
++                   -Wl,--export-dynamic-symbol=free
++                   -Wl,--export-dynamic-symbol=calloc
++                   -Wl,--export-dynamic-symbol=realloc
++                   -Wl,--export-dynamic-symbol=memcpy
++                   -Wl,--export-dynamic-symbol=memmove
++                   -Wl,--export-dynamic-symbol=memset
++                   -Wl,--export-dynamic-symbol=memcmp
++                   -Wl,--export-dynamic-symbol=strlen
++                   -Wl,--export-dynamic-symbol=strcpy
++                   -Wl,--export-dynamic-symbol=strncpy
++                   -Wl,--export-dynamic-symbol=strcat
++                   -Wl,--export-dynamic-symbol=strcmp
++                   -Wl,--export-dynamic-symbol=strncmp
++                   -Wl,--export-dynamic-symbol=strdup
++                   -Wl,--export-dynamic-symbol=snprintf
++                   -Wl,--export-dynamic-symbol=sprintf
++                   -Wl,--export-dynamic-symbol=vsnprintf
++                   -Wl,--export-dynamic-symbol=vsprintf
++                   -Wl,--export-dynamic-symbol=fprintf
++                   -Wl,--export-dynamic-symbol=printf
++                   -Wl,--export-dynamic-symbol=puts
++                   -Wl,--export-dynamic-symbol=putchar
++                   -Wl,--export-dynamic-symbol=fwrite
++                   -Wl,--export-dynamic-symbol=fread
++                   -Wl,--export-dynamic-symbol=fopen
++                   -Wl,--export-dynamic-symbol=fclose)
    add_library(${APP_NAME_LC}::OpenGLES INTERFACE IMPORTED)
    set_target_properties(${APP_NAME_LC}::OpenGLES PROPERTIES
                                                  INTERFACE_INCLUDE_DIRECTORIES "${PS4SDK}/include"
-@@ -509,6 +529,13 @@ if(NOT CORE_SYSTEM_NAME STREQUAL android)
+@@ -509,10 +566,18 @@ if(NOT CORE_SYSTEM_NAME STREQUAL android)
    # The compiler driver adds libraries that the target does not use, the
    # linker would record them in DT_NEEDED even when they are not needed.
    target_link_options(${APP_NAME_LC} PRIVATE -Wl,--as-needed)
@@ -43,7 +80,13 @@ index d5541cd4c0..1c86cc7f4a 100644
    # Orbis links musl, whose pthread default stack is only 128 KiB.  Wrap the
    # creator so every Kodi thread gets at least 2 MiB (PlatformFreebsd.cpp).
    if(CMAKE_SYSTEM_NAME STREQUAL "Orbis")
-@@ -529,6 +556,23 @@ whole_archive(_MAIN_LIBRARIES ${core_DEPENDS})
+-    target_link_options(${APP_NAME_LC} PRIVATE -Wl,--wrap=pthread_create)
++    target_link_options(${APP_NAME_LC} PRIVATE -Wl,--wrap=pthread_create
++                                                -Wl,--wrap=pthread_once)
+   endif()
+   set_target_properties(${APP_NAME_LC} PROPERTIES ENABLE_EXPORTS ON)
+ else()
+@@ -529,6 +594,23 @@ whole_archive(_MAIN_LIBRARIES ${core_DEPENDS})
  target_link_libraries(${APP_NAME_LC} ${_MAIN_LIBRARIES} lib${APP_NAME_LC} ${DEPLIBS})
  unset(_MAIN_LIBRARIES)
  
@@ -68,10 +111,10 @@ index d5541cd4c0..1c86cc7f4a 100644
    set(_bundle_dir $<TARGET_FILE_DIR:${APP_NAME_LC}>)
  else()
 diff --git a/cmake/modules/FindFFMPEG.cmake b/cmake/modules/FindFFMPEG.cmake
-index 3ba77021ae..d362303d2c 100644
+index 3ba77021ae..48930f6db6 100644
 --- a/cmake/modules/FindFFMPEG.cmake
 +++ b/cmake/modules/FindFFMPEG.cmake
-@@ -220,10 +220,19 @@ macro(buildFFMPEG)
+@@ -220,10 +220,25 @@ macro(buildFFMPEG)
                        ${CMAKE_SOURCE_DIR}/tools/depends/target/ffmpeg/011-ffmpeg-all-ps4-tcp-tuning.patch
                        <SOURCE_DIR>
                        COMMAND ${CMAKE_COMMAND} -E copy
@@ -90,10 +133,16 @@ index 3ba77021ae..d362303d2c 100644
 +                      <SOURCE_DIR>
 +                      COMMAND ${CMAKE_COMMAND} -E copy
 +                      ${CMAKE_SOURCE_DIR}/tools/depends/target/ffmpeg/019-ffmpeg-all-ps4-native-http.patch
++                      <SOURCE_DIR>
++                      COMMAND ${CMAKE_COMMAND} -E copy
++                      ${CMAKE_SOURCE_DIR}/tools/depends/target/ffmpeg/020-ffmpeg-all-ps4-http-pool.patch
++                      <SOURCE_DIR>
++                      COMMAND ${CMAKE_COMMAND} -E copy
++                      ${CMAKE_SOURCE_DIR}/tools/depends/target/ffmpeg/021-ffmpeg-all-ps4-http-pool-wallclock-retry.patch
                        <SOURCE_DIR>
      )
  
-@@ -467,6 +476,10 @@ else()
+@@ -467,6 +482,10 @@ else()
            # pkg-config LDFLAGS always seem to have -l<name> listed. We dont need that, as
            # the target gets a direct path to the physical lib
            list(REMOVE_ITEM FFMPEG_${libname_UPPER}_LDFLAGS "-l${name}")
@@ -249,6 +298,43 @@ index 08c30f6fad..5f0cd4ae4c 100644
          // for some BSD stacks, ask for EPIPE to be returned instead
          // of sending a SIGPIPE signal to the process
          flags |= MSG_NOSIGNAL;
+diff --git a/lib/libUPnP/Neptune/Source/System/Posix/NptPosixThreads.cpp b/lib/libUPnP/Neptune/Source/System/Posix/NptPosixThreads.cpp
+index 47ccd48241..172320f4a7 100644
+--- a/lib/libUPnP/Neptune/Source/System/Posix/NptPosixThreads.cpp
++++ b/lib/libUPnP/Neptune/Source/System/Posix/NptPosixThreads.cpp
+@@ -58,15 +58,26 @@ private:
+ +---------------------------------------------------------------------*/
+ NPT_PosixMutex::NPT_PosixMutex(bool recursive)
+ {
+-	// Recursive by default
+-	pthread_mutexattr_t attr;
++	// Recursive by default.
++	// Orbis' pthread_mutexattr_t is an 8-byte handle while the OpenOrbis
++	// header declares 4 bytes: keep the full 8 bytes so settype cannot
++	// write past a 4-byte stack object (the same workaround used by
++	// XbmcThreads::CRecursiveMutex and SQLite's homegrown mutexes).
++	union {
++		pthread_mutexattr_t standard;
++		unsigned long long orbis_pad;
++	} attr = {};
+ 
+ 	if (recursive) {
+-		pthread_mutexattr_init(&attr);
+-		pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
++		pthread_mutexattr_init(&attr.standard);
++		pthread_mutexattr_settype(&attr.standard, PTHREAD_MUTEX_RECURSIVE);
++	}
++
++	pthread_mutex_init(&m_Mutex, recursive ? &attr.standard : NULL);
++
++	if (recursive) {
++		pthread_mutexattr_destroy(&attr.standard);
+ 	}
+-	
+-	pthread_mutex_init(&m_Mutex, recursive?&attr:NULL);
+ }
+ 
+ /*----------------------------------------------------------------------
 diff --git a/system/shaders/GLES/2.0/gles_pack.frag b/system/shaders/GLES/2.0/gles_pack.frag
 index 45f776ced9..22a9afbd6a 100644
 --- a/system/shaders/GLES/2.0/gles_pack.frag
@@ -872,7 +958,7 @@ index c2cb01e9f5..0000000000
 -     if (ret) {
 -         av_log(h, AV_LOG_ERROR,
 diff --git a/tools/depends/target/ffmpeg/014-ffmpeg-all-ps4-tls-groups.patch b/tools/depends/target/ffmpeg/014-ffmpeg-all-ps4-tls-groups.patch
-index 96184740c5..976642a496 100644
+index 96184740c5..74b735e055 100644
 --- a/tools/depends/target/ffmpeg/014-ffmpeg-all-ps4-tls-groups.patch
 +++ b/tools/depends/target/ffmpeg/014-ffmpeg-all-ps4-tls-groups.patch
 @@ -2,9 +2,8 @@ From: Kodi PS4 port
@@ -887,7 +973,7 @@ index 96184740c5..976642a496 100644
  ---
  --- a/libavformat/tls_openssl.c
  +++ b/libavformat/tls_openssl.c
-@@ -14,10 +13,10 @@ X25519/P-256 so the hello fits in one segment.
+@@ -14,11 +13,11 @@ X25519/P-256 so the hello fits in one segment.
       }
  +#if defined(SSL_CTX_set1_groups_list)
  +    /* PS4: OpenSSL 3.5 offers X25519MLKEM768 by default; the ~1.2 KiB
@@ -895,15 +981,17 @@ index 96184740c5..976642a496 100644
 -+     * lossy 2.4 GHz link drops.  TCP retransmits after ~5 s on every new
 -+     * HTTPS connection.  Prefer classic groups so the hello fits in one
 -+     * segment; both are supported by every current CDN. */
+-+    if (!s->is_dtls && !SSL_CTX_set1_groups_list(c->ctx, "X25519:P-256"))
 ++     * post-quantum key share makes the Client Hello ~1.5 KiB.  Prefer
 ++     * classic X25519/P-256 so the hello fits in one segment; the ADX/BMI2
 ++     * dispatch is neutralized at packaging for the PS4 Jaguar.
 ++     * P-256 stays available. */
- +    if (!s->is_dtls && !SSL_CTX_set1_groups_list(c->ctx, "X25519:P-256"))
+++    if (!s->is_dtls && !SSL_CTX_set1_groups_list(c->ctx, "X25519:P-256:P-384:P-521:X448"))
  +        av_log(h, AV_LOG_DEBUG, "Failed to set TLS groups: %s\n", openssl_get_error(c));
  +#endif
+      if (!s->is_dtls) {
 diff --git a/tools/depends/target/ffmpeg/CMakeLists.txt b/tools/depends/target/ffmpeg/CMakeLists.txt
-index 52fed894fc..320cf2491c 100644
+index 52fed894fc..aabb1ad862 100644
 --- a/tools/depends/target/ffmpeg/CMakeLists.txt
 +++ b/tools/depends/target/ffmpeg/CMakeLists.txt
 @@ -58,9 +58,15 @@ list(APPEND ffmpeg_conf --disable-doc
@@ -923,7 +1011,7 @@ index 52fed894fc..320cf2491c 100644
    else()
      list(APPEND ffmpeg_conf "--extra-cflags=${CMAKE_C_FLAGS}")
    endif()
-@@ -184,8 +190,12 @@ list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/008-ffmpeg-all-
+@@ -184,8 +190,13 @@ list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/008-ffmpeg-all-
  list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/009-ffmpeg-all-ps4-socket-cloexec-retry.patch)
  list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/010-ffmpeg-all-ps4-getaddrinfo-retry.patch)
  list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/011-ffmpeg-all-ps4-tcp-tuning.patch)
@@ -934,6 +1022,7 @@ index 52fed894fc..320cf2491c 100644
 +list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/018-ffmpeg-all-ps4-tls-session-resume.patch)
 +list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/019-ffmpeg-all-ps4-native-http.patch)
 +list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/020-ffmpeg-all-ps4-http-pool.patch)
++list(APPEND sourceplugin_patch COMMAND patch -p1 -i <SOURCE_DIR>/021-ffmpeg-all-ps4-http-pool-wallclock-retry.patch)
  
  include(ExternalProject)
  externalproject_add(ffmpeg
@@ -2346,7 +2435,7 @@ index 7a2101fb78..baf8bdebb7 100644
      std::string strHMS;
      if (format == TIME_FORMAT_SECS)
 diff --git a/xbmc/application/Application.cpp b/xbmc/application/Application.cpp
-index 566ad1c04d..4ab354487f 100644
+index 566ad1c04d..c999a0b973 100644
 --- a/xbmc/application/Application.cpp
 +++ b/xbmc/application/Application.cpp
 @@ -28,6 +28,17 @@
@@ -2495,7 +2584,7 @@ index 566ad1c04d..4ab354487f 100644
    return true;
  }
  
-@@ -565,6 +667,28 @@ bool CApplication::InitWindow(RESOLUTION res)
+@@ -565,6 +667,40 @@ bool CApplication::InitWindow(RESOLUTION res)
  
  bool CApplication::Initialize()
  {
@@ -2512,6 +2601,18 @@ index 566ad1c04d..4ab354487f 100644
 +  PS4MemCanaryLog("app-init-start");
 +  PS4MemoryReserveInit();
 +  PS4MemCanaryLog("reserve-init");
++  /* Serialize first-touch statics on this thread: PVR/network threads
++   * racing their first curl sessions aborted in __cxa_guard_acquire
++   * at boot (SIGABRT during CCurlFile::Open). Acquire/release one
++   * session here so libcurl and the session pool init on the main
++   * thread; no network traffic is generated. */
++  {
++    CURL_HANDLE* easy = nullptr;
++    CURLM* multi = nullptr;
++    g_curlInterface.easy_acquire("https", "curl-prewarm", &easy, &multi);
++    if (easy != nullptr)
++      g_curlInterface.easy_release(&easy, &multi);
++  }
 +#endif
 +
 +#ifdef HAS_PYTHON
@@ -2524,7 +2625,7 @@ index 566ad1c04d..4ab354487f 100644
    m_pActiveAE->Start();
    // restore AE's previous volume state
  
-@@ -632,6 +756,9 @@ bool CApplication::Initialize()
+@@ -632,6 +768,9 @@ bool CApplication::Initialize()
        ++iDots;
    }
    CServiceBroker::GetRenderSystem()->ShowSplash("");
@@ -2534,7 +2635,7 @@ index 566ad1c04d..4ab354487f 100644
  
    if (!allDatabasesInitialized)
    {
-@@ -797,7 +924,13 @@ bool CApplication::Initialize()
+@@ -797,7 +936,13 @@ bool CApplication::Initialize()
        // activate the configured start window
        auto skin = CServiceBroker::GetGUI()->GetSkinInfo();
        int firstWindow = skin ? skin->GetFirstWindow() : WINDOW_HOME;
@@ -2548,7 +2649,7 @@ index 566ad1c04d..4ab354487f 100644
  
        if (CServiceBroker::GetGUI()->GetWindowManager().IsWindowActive(WINDOW_STARTUP_ANIM))
        {
-@@ -845,6 +978,9 @@ bool CApplication::Initialize()
+@@ -845,6 +990,9 @@ bool CApplication::Initialize()
      CGUIMessage msg(GUI_MSG_NOTIFY_ALL, 0, 0, GUI_MSG_UI_READY);
      CServiceBroker::GetGUI()->GetWindowManager().SendThreadMessage(msg);
    }
@@ -2558,7 +2659,7 @@ index 566ad1c04d..4ab354487f 100644
  
    return true;
  }
-@@ -912,6 +1048,9 @@ void ServiceCaptureTaps(CApplicationPlayer& player)
+@@ -912,6 +1060,9 @@ void ServiceCaptureTaps(CApplicationPlayer& player)
  
  void CApplication::Render()
  {
@@ -2568,7 +2669,7 @@ index 566ad1c04d..4ab354487f 100644
    // do not render if we are stopped or in background
    if (m_bStop)
      return;
-@@ -2162,6 +2301,10 @@ bool CApplication::PlayFile(CFileItem item, const std::string& player, bool bRes
+@@ -2162,6 +2313,10 @@ bool CApplication::PlayFile(CFileItem item, const std::string& player, bool bRes
        dMsgCount > 0)
      CLog::LogF(LOGDEBUG, "Ignored {} playback thread messages", dMsgCount);
  
@@ -2579,7 +2680,7 @@ index 566ad1c04d..4ab354487f 100644
    appPlayer->OpenFile(resolvedItem, appPlay.GetPlayerOptions(),
                        m_ServiceManager->GetPlayerCoreFactory(), appPlay.GetResolvedPlayer(), *this);
  
-@@ -2530,6 +2673,127 @@ void CApplication::ProcessSlow()
+@@ -2530,6 +2685,130 @@ void CApplication::ProcessSlow()
  
    CServiceBroker::GetGUI()->GetTextureManager().FreeUnusedTextures(5000);
  
@@ -2626,7 +2727,11 @@ index 566ad1c04d..4ab354487f 100644
 +    const int64_t nowMs = CurrentHostCounter() / (CurrentHostFrequency() / 1000);
 +    const uint64_t flexible = KODI::MEMORY::GetAvailableFlexibleMemorySize();
 +    const uint64_t direct = KODI::MEMORY::GetAvailableDirectMemorySize();
-+    if (flexible > 0 && flexible < guardThreshold && nowMs - lastGuardMs > 2000)
++    /* No `flexible > 0` test: exactly 0 is the exhausted pool (observed at
++     * flex_mb=0 before the 2026-12-09 CE-34878), and excluding it left the
++     * guard permanently off in the state it exists for.  The cooldown and
++     * the 5 s texture grace period bound the cost if the query ever fails. */
++    if (flexible < guardThreshold && nowMs - lastGuardMs > 2000)
 +    {
 +      lastGuardMs = nowMs;
 +      CLog::Log(LOGDEBUG,
@@ -2663,8 +2768,7 @@ index 566ad1c04d..4ab354487f 100644
 +       * frees unused GUI textures.  Cooldown avoids churn while the user is
 +       * navigating a heavy window. */
 +      static int64_t lastCriticalMs = 0;
-+      if (flexible > 0 && flexible < 32ULL * 1024ULL * 1024ULL &&
-+          nowMs - lastCriticalMs > 10000)
++      if (flexible < 32ULL * 1024ULL * 1024ULL && nowMs - lastCriticalMs > 10000)
 +      {
 +        lastCriticalMs = nowMs;
 +        PS4RuntimeReclaim("guard-critical");
@@ -5005,7 +5109,7 @@ index f51d94b57c..f57e89125f 100644
          if (level == dialog->m_waiters)
            dialog->ProcessRenderLoop(false);
 diff --git a/xbmc/filesystem/CurlFile.cpp b/xbmc/filesystem/CurlFile.cpp
-index c45a280af3..7fb91efc6a 100644
+index c45a280af3..88bd66ff51 100644
 --- a/xbmc/filesystem/CurlFile.cpp
 +++ b/xbmc/filesystem/CurlFile.cpp
 @@ -23,9 +23,15 @@
@@ -5117,7 +5221,7 @@ index c45a280af3..7fb91efc6a 100644
  #define FITS_INT(a) (((a) <= INT_MAX) && ((a) >= INT_MIN))
  
  namespace
-@@ -67,7 +152,709 @@ constexpr auto proxyType2CUrlProxyType{make_map<XFILE::CCurlFile::ProxyType, lon
+@@ -67,7 +152,740 @@ constexpr auto proxyType2CUrlProxyType{make_map<XFILE::CCurlFile::ProxyType, lon
  })};
  
  #if defined(__ORBIS__)
@@ -5521,6 +5625,15 @@ index c45a280af3..7fb91efc6a 100644
 +
 +thread_local int g_tlsSocket = -1;
 +
++/* Parameters of the last completed handshake, recorded even when the verbose
++ * TLS trace is off: the canary line then says whether a slow handshake was a
++ * full one or a resumed session, and with which group/cipher.  OpenSSL
++ * returns static strings, so storing the pointers is safe. */
++std::atomic<const char*> g_tlsLastVersion{nullptr};
++std::atomic<const char*> g_tlsLastGroup{nullptr};
++std::atomic<const char*> g_tlsLastCipher{nullptr};
++std::atomic<int> g_tlsLastReused{-1};
++
 +void PS4TlsLogTcpInfo(const char* phase, int sock)
 +{
 +  if (sock < 0)
@@ -5583,6 +5696,15 @@ index c45a280af3..7fb91efc6a 100644
 +{
 +  if (PS4RuntimeShuttingDown())
 +    return;
++  if (where & SSL_CB_HANDSHAKE_DONE)
++  {
++    g_tlsLastVersion.store(SSL_get_version(ssl));
++    g_tlsLastCipher.store(SSL_get_cipher_name(ssl));
++    g_tlsLastReused.store(SSL_session_reused(const_cast<SSL*>(ssl)));
++#if OPENSSL_VERSION_NUMBER >= 0x30500000L
++    g_tlsLastGroup.store(SSL_get0_group_name(const_cast<SSL*>(ssl)));
++#endif
++  }
 +  if (!PS4TlsTraceEnabled())
 +    return;
 +  if (where & SSL_CB_HANDSHAKE_START)
@@ -5641,6 +5763,10 @@ index c45a280af3..7fb91efc6a 100644
 +      active != CURL_SOCKET_BAD)
 +    PS4NetApplyPolicy(active, true);
 +
++  /* Always record the negotiated parameters: the canary line prints them
++   * even without the verbose trace. */
++  SSL_CTX_set_info_callback(ctx, PS4TlsInfoCallback);
++
 +  if (!PS4TlsTraceEnabled())
 +    return CURLE_OK;
 +  CLog::Log(LOGINFO, "PS4TLS phase=ctx t={} ctx={}", PS4TlsNowUs(),
@@ -5667,7 +5793,6 @@ index c45a280af3..7fb91efc6a 100644
 +
 +  SSL_CTX_set_msg_callback(ctx, PS4TlsMsgCallback);
 +  SSL_CTX_set_msg_callback_arg(ctx, nullptr);
-+  SSL_CTX_set_info_callback(ctx, PS4TlsInfoCallback);
 +  return CURLE_OK;
 +}
 +
@@ -5728,6 +5853,16 @@ index c45a280af3..7fb91efc6a 100644
 +  int tlsReused = -1;
 +  long tlsVerify = -1;
 +#if defined(__ORBIS__)
++  /* Fallback from the info callback: CURLINFO_TLS_SSL_PTR is usually gone
++   * once the transfer finished. */
++  if (const char* version = g_tlsLastVersion.load())
++    tlsVersion = version;
++  if (const char* group = g_tlsLastGroup.load())
++    tlsGroup = group;
++  if (const char* cipher = g_tlsLastCipher.load())
++    tlsCipher = cipher;
++  tlsReused = g_tlsLastReused.load();
++
 +  struct curl_tlssessioninfo* tlsInfo = nullptr;
 +  if (g_curlInterface.easy_getinfo(easy, CURLINFO_TLS_SSL_PTR, &tlsInfo) == CURLE_OK &&
 +      tlsInfo && tlsInfo->internals)
@@ -5828,7 +5963,7 @@ index c45a280af3..7fb91efc6a 100644
                              struct curl_sockaddr* address)
  {
    // curl asks for SOCK_NONBLOCK in the socket type; the Orbis socket layer
-@@ -84,6 +871,18 @@ curl_socket_t PS4OpenSocket(void* /*clientp*/, curlsocktype /*purpose*/,
+@@ -84,6 +902,18 @@ curl_socket_t PS4OpenSocket(void* /*clientp*/, curlsocktype /*purpose*/,
    if (fd == CURL_SOCKET_BAD)
      return CURL_SOCKET_BAD;
  
@@ -5847,7 +5982,7 @@ index c45a280af3..7fb91efc6a 100644
    const int flags = fcntl(fd, F_GETFL, 0);
    if (flags >= 0)
      fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-@@ -95,17 +894,46 @@ curl_socket_t PS4OpenSocket(void* /*clientp*/, curlsocktype /*purpose*/,
+@@ -95,17 +925,46 @@ curl_socket_t PS4OpenSocket(void* /*clientp*/, curlsocktype /*purpose*/,
     * are generic values; the MTU/device are collected in the hardware
     * profile for diagnostics. */
    const int one = 1;
@@ -5896,7 +6031,7 @@ index c45a280af3..7fb91efc6a 100644
  #endif
  #ifdef TCP_KEEPINTVL
    (void)setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &keepInterval, sizeof(keepInterval));
-@@ -137,20 +965,135 @@ curl_socket_t PS4OpenSocket(void* /*clientp*/, curlsocktype /*purpose*/,
+@@ -137,20 +996,135 @@ curl_socket_t PS4OpenSocket(void* /*clientp*/, curlsocktype /*purpose*/,
  }
  #endif
  
@@ -6032,7 +6167,7 @@ index c45a280af3..7fb91efc6a 100644
    if (!CServiceBroker::GetLogging().CanLogComponent(LOGCURL))
      return 0;
  
-@@ -247,38 +1190,178 @@ static constexpr int CURL_ON = 1L;
+@@ -247,38 +1221,178 @@ static constexpr int CURL_ON = 1L;
  
  static bool IsTransientCurlError(CURLcode result)
  {
@@ -6220,7 +6355,7 @@ index c45a280af3..7fb91efc6a 100644
    {
      double total = 0.0;
      if (g_curlInterface.easy_getinfo(easyHandle, CURLINFO_TOTAL_TIME, &total) == CURLE_OK &&
-@@ -303,8 +1386,27 @@ static CURLcode PerformWithTransientRetries(CURL_HANDLE* easyHandle,
+@@ -303,8 +1417,27 @@ static CURLcode PerformWithTransientRetries(CURL_HANDLE* easyHandle,
    return result;
  }
  
@@ -6248,7 +6383,7 @@ index c45a280af3..7fb91efc6a 100644
    std::string inString;
    // libcurl doc says that this info is not always \0 terminated
    const char* strBuf = (const char*)ptr;
-@@ -321,6 +1423,13 @@ size_t CCurlFile::CReadState::HeaderCallback(void *ptr, size_t size, size_t nmem
+@@ -321,6 +1454,13 @@ size_t CCurlFile::CReadState::HeaderCallback(void *ptr, size_t size, size_t nmem
  
  size_t CCurlFile::CReadState::ReadCallback(char *buffer, size_t size, size_t nitems)
  {
@@ -6262,7 +6397,7 @@ index c45a280af3..7fb91efc6a 100644
    if (m_fileSize == 0)
      return 0;
  
-@@ -339,7 +1448,23 @@ size_t CCurlFile::CReadState::ReadCallback(char *buffer, size_t size, size_t nit
+@@ -339,7 +1479,23 @@ size_t CCurlFile::CReadState::ReadCallback(char *buffer, size_t size, size_t nit
  
  size_t CCurlFile::CReadState::WriteCallback(char *buffer, size_t size, size_t nitems)
  {
@@ -6286,7 +6421,7 @@ index c45a280af3..7fb91efc6a 100644
    if (m_overflowSize)
    {
      // we have our overflow buffer - first get rid of as much as we can
-@@ -383,7 +1508,17 @@ size_t CCurlFile::CReadState::WriteCallback(char *buffer, size_t size, size_t ni
+@@ -383,7 +1539,17 @@ size_t CCurlFile::CReadState::WriteCallback(char *buffer, size_t size, size_t ni
    }
    if (amount)
    {
@@ -6305,7 +6440,7 @@ index c45a280af3..7fb91efc6a 100644
      m_overflowBuffer = (char*)realloc_simple(m_overflowBuffer, amount + m_overflowSize);
      if(m_overflowBuffer == NULL)
      {
-@@ -396,6 +1531,9 @@ size_t CCurlFile::CReadState::WriteCallback(char *buffer, size_t size, size_t ni
+@@ -396,6 +1562,9 @@ size_t CCurlFile::CReadState::WriteCallback(char *buffer, size_t size, size_t ni
      memcpy(m_overflowBuffer + m_overflowSize, buffer, amount);
      m_overflowSize += amount;
    }
@@ -6315,7 +6450,7 @@ index c45a280af3..7fb91efc6a 100644
    return size * nitems;
  }
  
-@@ -405,6 +1543,11 @@ CCurlFile::CReadState::CReadState()
+@@ -405,6 +1574,11 @@ CCurlFile::CReadState::CReadState()
    m_multiHandle = NULL;
    m_overflowBuffer = NULL;
    m_overflowSize = 0;
@@ -6327,7 +6462,7 @@ index c45a280af3..7fb91efc6a 100644
    m_stillRunning = 0;
    m_filePos = 0;
    m_fileSize = 0;
-@@ -414,6 +1557,7 @@ CCurlFile::CReadState::CReadState()
+@@ -414,6 +1588,7 @@ CCurlFile::CReadState::CReadState()
    m_sendRange = true;
    m_bLastError = false;
    m_readBuffer = 0;
@@ -6335,7 +6470,7 @@ index c45a280af3..7fb91efc6a 100644
    m_isPaused = false;
    m_bRetry = true;
    m_curlHeaderList = NULL;
-@@ -422,10 +1566,16 @@ CCurlFile::CReadState::CReadState()
+@@ -422,10 +1597,16 @@ CCurlFile::CReadState::CReadState()
  
  CCurlFile::CReadState::~CReadState()
  {
@@ -6352,7 +6487,7 @@ index c45a280af3..7fb91efc6a 100644
  }
  
  bool CCurlFile::CReadState::Seek(int64_t pos)
-@@ -501,6 +1651,9 @@ long CCurlFile::CReadState::Connect(unsigned int size)
+@@ -501,6 +1682,9 @@ long CCurlFile::CReadState::Connect(unsigned int size)
      return -1;
    }
  
@@ -6362,7 +6497,7 @@ index c45a280af3..7fb91efc6a 100644
    if (m_filePos != 0)
      CLog::Log(LOGDEBUG, "CurlFile::CReadState::{} - ({}) Resume from position {}", __FUNCTION__,
                fmt::ptr(this), m_filePos);
-@@ -518,7 +1671,10 @@ long CCurlFile::CReadState::Connect(unsigned int size)
+@@ -518,7 +1702,10 @@ long CCurlFile::CReadState::Connect(unsigned int size)
    m_stillRunning = 1;
  
    // (Try to) fill buffer
@@ -6374,7 +6509,7 @@ index c45a280af3..7fb91efc6a 100644
    {
      // Check response code
      long response;
-@@ -551,6 +1707,8 @@ long CCurlFile::CReadState::Connect(unsigned int size)
+@@ -551,6 +1738,8 @@ long CCurlFile::CReadState::Connect(unsigned int size)
  
  void CCurlFile::CReadState::Disconnect()
  {
@@ -6383,7 +6518,7 @@ index c45a280af3..7fb91efc6a 100644
    if(m_multiHandle && m_easyHandle)
      g_curlInterface.multi_remove_handle(m_multiHandle, m_easyHandle);
  
-@@ -638,8 +1796,43 @@ void CCurlFile::SetCommonOptions(CReadState* state, bool failOnError /* = true *
+@@ -638,8 +1827,43 @@ void CCurlFile::SetCommonOptions(CReadState* state, bool failOnError /* = true *
  
    g_curlInterface.easy_reset(h);
  
@@ -6427,7 +6562,7 @@ index c45a280af3..7fb91efc6a 100644
  #endif
  
    g_curlInterface.easy_setopt(h, CURLOPT_DEBUGFUNCTION, debug_callback);
-@@ -821,7 +2014,15 @@ void CCurlFile::SetCommonOptions(CReadState* state, bool failOnError /* = true *
+@@ -821,7 +2045,15 @@ void CCurlFile::SetCommonOptions(CReadState* state, bool failOnError /* = true *
    }
  
    if (m_connecttimeout == 0)
@@ -6444,7 +6579,7 @@ index c45a280af3..7fb91efc6a 100644
  
    // set our timeouts, we abort connection after m_timeout, and reads after no data for m_timeout seconds
    g_curlInterface.easy_setopt(h, CURLOPT_CONNECTTIMEOUT, m_connecttimeout);
-@@ -860,14 +2061,32 @@ void CCurlFile::SetCommonOptions(CReadState* state, bool failOnError /* = true *
+@@ -860,14 +2092,35 @@ void CCurlFile::SetCommonOptions(CReadState* state, bool failOnError /* = true *
  #if defined(__ORBIS__)
    /* Bigger userland receive buffer for video/HLS bursts (libcurl default is
     * 16 KiB).  The kernel side is tuned in PS4OpenSocket(). */
@@ -6457,11 +6592,14 @@ index c45a280af3..7fb91efc6a 100644
 -   * TCP then retransmits after ~5 s on every new HTTPS connection.  Prefer
 -   * classic groups so the hello fits in one segment. */
 -  g_curlInterface.easy_setopt(h, CURLOPT_SSL_EC_CURVES, "X25519:P-256");
-+   * makes the Client Hello ~1.5 KiB; prefer X25519/P-256 so the hello fits
-+   * in one segment.  P-256 is safe: the ADX/BMI2 dispatch is neutralized
-+   * at packaging for the PS4 Jaguar. */
++   * makes the Client Hello ~1.5 KiB; prefer the classic groups (X25519
++   * first) so the hello fits in one segment.  P-256 is safe: the ADX/BMI2
++   * dispatch is neutralized at packaging for the PS4 Jaguar.  The wider
++   * fallback groups matter: some servers (e.g. certain Kodi mirrors)
++   * reject a Client Hello offering only X25519/P-256 with
++   * handshake_failure, while accepting this list. */
 +  const CURLcode curvesResult =
-+      g_curlInterface.easy_setopt(h, CURLOPT_SSL_EC_CURVES, "X25519:P-256");
++      g_curlInterface.easy_setopt(h, CURLOPT_SSL_EC_CURVES, "X25519:P-256:P-384:P-521:X448");
 +  static std::atomic<bool> curvesLogged{false};
 +  if (!curvesLogged.exchange(true))
 +    CLog::Log(LOGINFO, "PS4TLS curves option result={} ({})", static_cast<int>(curvesResult),
@@ -6482,7 +6620,7 @@ index c45a280af3..7fb91efc6a 100644
  #endif
  
    // Setup allowed TLS/SSL ciphers. New versions of cURL may deprecate things that are still in use.
-@@ -880,21 +2099,62 @@ void CCurlFile::SetCommonOptions(CReadState* state, bool failOnError /* = true *
+@@ -880,21 +2133,62 @@ void CCurlFile::SetCommonOptions(CReadState* state, bool failOnError /* = true *
      // enable HTTP2 support. default: CURL_HTTP_VERSION_1_1. Curl >= 7.62.0 defaults to CURL_HTTP_VERSION_2TLS
      g_curlInterface.easy_setopt(h, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
  
@@ -6550,7 +6688,7 @@ index c45a280af3..7fb91efc6a 100644
    if (!cachedCaCertsBlob.empty())
    {
      curl_blob blob{cachedCaCertsBlob.data(), cachedCaCertsBlob.size(), CURL_BLOB_NOCOPY};
-@@ -1557,13 +2817,15 @@ bool CCurlFile::Exists(const CURL& url)
+@@ -1557,13 +2851,15 @@ bool CCurlFile::Exists(const CURL& url)
    ParseAndCorrectUrl(url2);
  
    assert(m_state->m_easyHandle == NULL);
@@ -6568,7 +6706,7 @@ index c45a280af3..7fb91efc6a 100644
    g_curlInterface.easy_setopt(m_state->m_easyHandle, CURLOPT_NOBODY, 1);
    g_curlInterface.easy_setopt(m_state->m_easyHandle, CURLOPT_WRITEDATA, NULL); /* will cause write failure*/
  
-@@ -1577,11 +2839,11 @@ bool CCurlFile::Exists(const CURL& url)
+@@ -1577,11 +2873,11 @@ bool CCurlFile::Exists(const CURL& url)
        g_curlInterface.easy_setopt(m_state->m_easyHandle, CURLOPT_FTP_FILEMETHOD, CURLFTPMETHOD_NOCWD);
    }
  
@@ -6582,7 +6720,7 @@ index c45a280af3..7fb91efc6a 100644
      return true;
    }
  
-@@ -1603,12 +2865,12 @@ bool CCurlFile::Exists(const CURL& url)
+@@ -1603,12 +2899,12 @@ bool CCurlFile::Exists(const CURL& url)
          list = g_curlInterface.slist_append(list, "Range: bytes=0-1"); /* try to only request 1 byte */
          g_curlInterface.easy_setopt(m_state->m_easyHandle, CURLOPT_HTTPHEADER, list);
  
@@ -6597,7 +6735,7 @@ index c45a280af3..7fb91efc6a 100644
            return true;
          }
  
-@@ -1626,12 +2888,16 @@ bool CCurlFile::Exists(const CURL& url)
+@@ -1626,12 +2922,16 @@ bool CCurlFile::Exists(const CURL& url)
    }
    else if (result != CURLE_REMOTE_FILE_NOT_FOUND && result != CURLE_FTP_COULDNT_RETR_FILE)
    {
@@ -6617,7 +6755,7 @@ index c45a280af3..7fb91efc6a 100644
    return false;
  }
  
-@@ -1765,13 +3031,17 @@ int CCurlFile::Stat(const CURL& url, struct __stat64* buffer)
+@@ -1765,13 +3065,17 @@ int CCurlFile::Stat(const CURL& url, struct __stat64* buffer)
    ParseAndCorrectUrl(url2);
  
    assert(m_state->m_easyHandle == NULL);
@@ -6637,7 +6775,7 @@ index c45a280af3..7fb91efc6a 100644
    g_curlInterface.easy_setopt(m_state->m_easyHandle, CURLOPT_NOBODY, 1);
    g_curlInterface.easy_setopt(m_state->m_easyHandle, CURLOPT_FILETIME , 1);
  
-@@ -1784,14 +3054,14 @@ int CCurlFile::Stat(const CURL& url, struct __stat64* buffer)
+@@ -1784,14 +3088,14 @@ int CCurlFile::Stat(const CURL& url, struct __stat64* buffer)
        g_curlInterface.easy_setopt(m_state->m_easyHandle, CURLOPT_FTP_FILEMETHOD, CURLFTPMETHOD_NOCWD);
    }
  
@@ -6654,7 +6792,7 @@ index c45a280af3..7fb91efc6a 100644
        errno = ENOENT;
        return -1;
      }
-@@ -1806,7 +3076,7 @@ int CCurlFile::Stat(const CURL& url, struct __stat64* buffer)
+@@ -1806,7 +3110,7 @@ int CCurlFile::Stat(const CURL& url, struct __stat64* buffer)
      /* somehow curl doesn't reset CURLOPT_NOBODY properly so reset everything */
      SetCommonOptions(m_state);
      SetRequestHeaders(m_state);
@@ -6663,7 +6801,7 @@ index c45a280af3..7fb91efc6a 100644
      g_curlInterface.easy_setopt(m_state->m_easyHandle, CURLOPT_FILETIME, 1);
  #if LIBCURL_VERSION_NUM >= 0x072000 // 0.7.32
      g_curlInterface.easy_setopt(m_state->m_easyHandle, CURLOPT_XFERINFOFUNCTION, transfer_abort_callback);
-@@ -1815,15 +3085,16 @@ int CCurlFile::Stat(const CURL& url, struct __stat64* buffer)
+@@ -1815,15 +3119,16 @@ int CCurlFile::Stat(const CURL& url, struct __stat64* buffer)
  #endif
      g_curlInterface.easy_setopt(m_state->m_easyHandle, CURLOPT_NOPROGRESS, 0);
  
@@ -6684,7 +6822,7 @@ index c45a280af3..7fb91efc6a 100644
      return -1;
    }
  
-@@ -1839,7 +3110,7 @@ int CCurlFile::Stat(const CURL& url, struct __stat64* buffer)
+@@ -1839,7 +3144,7 @@ int CCurlFile::Stat(const CURL& url, struct __stat64* buffer)
    {
      if (url.IsProtocol("ftp"))
      {
@@ -6693,7 +6831,7 @@ index c45a280af3..7fb91efc6a 100644
        CLog::Log(LOGINFO, "CCurlFile::{} - <{}> Content length failed: {}({})", __FUNCTION__,
                  url.GetRedacted(), g_curlInterface.easy_strerror(result), result);
        errno = ENOENT;
-@@ -1881,7 +3152,7 @@ int CCurlFile::Stat(const CURL& url, struct __stat64* buffer)
+@@ -1881,7 +3186,7 @@ int CCurlFile::Stat(const CURL& url, struct __stat64* buffer)
          buffer->st_mtime = filetime;
      }
    }
@@ -6702,7 +6840,7 @@ index c45a280af3..7fb91efc6a 100644
    return 0;
  }
  
-@@ -1988,9 +3259,13 @@ int8_t CCurlFile::CReadState::FillBuffer(unsigned int want)
+@@ -1988,9 +3293,13 @@ int8_t CCurlFile::CReadState::FillBuffer(unsigned int want)
              }
              else
              {
@@ -7216,29 +7354,112 @@ index d63227c891..2f6746e579 100644
    void DrawScrollingText(float x,
                           float y,
                           std::span<const KODI::UTILS::COLOR::Color> colors,
+diff --git a/xbmc/guilib/GUIFontCache.cpp b/xbmc/guilib/GUIFontCache.cpp
+index eaf731edfb..e5a856f3de 100644
+--- a/xbmc/guilib/GUIFontCache.cpp
++++ b/xbmc/guilib/GUIFontCache.cpp
+@@ -11,6 +11,7 @@
+ 
+ #include <map>
+ #include <stdint.h>
++#include <type_traits>
+ #include <vector>
+ 
+ using namespace std::chrono_literals;
+@@ -95,6 +96,7 @@ public:
+                 std::chrono::steady_clock::time_point now,
+                 bool& dirtyCache);
+   void Flush();
++  void RescaleStaticVertices(float ratio);
+ };
+ 
+ template<class Position, class Value>
+@@ -213,6 +215,28 @@ void CGUIFontCache<Position, Value>::Flush()
+   m_impl->Flush();
+ }
+ 
++template<class Position, class Value>
++void CGUIFontCache<Position, Value>::RescaleStaticVertices(float ratio)
++{
++  m_impl->RescaleStaticVertices(ratio);
++}
++
++template<class Position, class Value>
++void CGUIFontCacheImpl<Position, Value>::RescaleStaticVertices(float ratio)
++{
++  if constexpr (std::is_same_v<Value, CGUIFontCacheStaticValue>)
++  {
++    for (auto& entry : m_list.hashMap)
++    {
++      if (entry.second->m_value)
++      {
++        for (SVertex& vertex : *entry.second->m_value)
++          vertex.v *= ratio;
++      }
++    }
++  }
++}
++
+ template<class Position, class Value>
+ void CGUIFontCacheImpl<Position, Value>::Flush()
+ {
+@@ -236,6 +260,8 @@ template CGUIFontCacheStaticValue& CGUIFontCache<
+                                       std::chrono::steady_clock::time_point,
+                                       bool&);
+ template void CGUIFontCache<CGUIFontCacheStaticPosition, CGUIFontCacheStaticValue>::Flush();
++template void CGUIFontCache<CGUIFontCacheStaticPosition,
++                            CGUIFontCacheStaticValue>::RescaleStaticVertices(float);
+ 
+ template CGUIFontCache<CGUIFontCacheDynamicPosition, CGUIFontCacheDynamicValue>::CGUIFontCache(
+     CGUIFontTTF& font);
+@@ -254,6 +280,8 @@ template CGUIFontCacheDynamicValue& CGUIFontCache<
+                                        std::chrono::steady_clock::time_point,
+                                        bool&);
+ template void CGUIFontCache<CGUIFontCacheDynamicPosition, CGUIFontCacheDynamicValue>::Flush();
++template void CGUIFontCache<CGUIFontCacheDynamicPosition,
++                            CGUIFontCacheDynamicValue>::RescaleStaticVertices(float);
+ 
+ void CVertexBuffer::clear()
+ {
+diff --git a/xbmc/guilib/GUIFontCache.h b/xbmc/guilib/GUIFontCache.h
+index 06cc026af4..d7133b3641 100644
+--- a/xbmc/guilib/GUIFontCache.h
++++ b/xbmc/guilib/GUIFontCache.h
+@@ -168,6 +168,10 @@ public:
+                 std::chrono::steady_clock::time_point now,
+                 bool& dirtyCache);
+   void Flush();
++
++  /* PS4: multiply every cached vertex V by ratio (atlas height change).
++   * No-op for the GPU dynamic cache; see GUIFontCache.cpp. */
++  void RescaleStaticVertices(float ratio);
+ };
+ 
+ struct CGUIFontCacheStaticPosition
 diff --git a/xbmc/guilib/GUIFontTTF.cpp b/xbmc/guilib/GUIFontTTF.cpp
-index 493e96a5be..d9cff8db32 100644
+index 493e96a5be..b374f4915d 100644
 --- a/xbmc/guilib/GUIFontTTF.cpp
 +++ b/xbmc/guilib/GUIFontTTF.cpp
-@@ -346,6 +346,17 @@ void CGUIFontTTF::Begin()
+@@ -346,6 +346,18 @@ void CGUIFontTTF::Begin()
    {
      m_vertexTrans.clear();
      m_vertex.clear();
 +    if (m_cachesNeedFlush)
 +    {
-+      /* The atlas height changed in a previous frame; cached vertices carry
-+       * UVs normalized with the old height.  Flush now, after the previous
-+       * frame's translated vertices are gone, so the next lookup rebuilds
-+       * them with the current m_textureScaleY. */
-+      m_staticCache.Flush();
++      /* The atlas height changed earlier in this frame.  The static cache
++       * was rescaled in place by ReallocTexture; only the GPU dynamic
++       * cache still carries baked UVs from the old height, so flush just
++       * that.  (Begin/End alternate per control, so this is not a frame
++       * boundary: destroying static entries here dropped labels that were
++       * already submitted this frame.) */
 +      m_dynamicCache.Flush();
 +      m_cachesNeedFlush = false;
-+      CLog::Log(LOGDEBUG, "PS4 font: deferred cache flush after atlas resize");
++      CLog::Log(LOGDEBUG, "PS4 font: deferred dynamic cache flush after atlas resize");
 +    }
    }
    // Keep track of the nested begin/end calls.
    m_nestedBeginCount++;
-@@ -913,6 +924,21 @@ std::vector<CGUIFontTTF::Glyph> CGUIFontTTF::GetHarfBuzzShapedGlyphs(
+@@ -913,6 +925,21 @@ std::vector<CGUIFontTTF::Glyph> CGUIFontTTF::GetHarfBuzzShapedGlyphs(
    return glyphs;
  }
  
@@ -7290,7 +7511,7 @@ index deac790fc5..0a593db141 100644
    CRenderSystemBase* m_renderSystem;
  
 diff --git a/xbmc/guilib/GUIFontTTFGLES.cpp b/xbmc/guilib/GUIFontTTFGLES.cpp
-index c61b70e1bb..f1ba99c839 100644
+index c61b70e1bb..4b24aa6814 100644
 --- a/xbmc/guilib/GUIFontTTFGLES.cpp
 +++ b/xbmc/guilib/GUIFontTTFGLES.cpp
 @@ -339,6 +339,16 @@ void CGUIFontTTFGLES::DestroyVertexBuffer(CVertexBuffer& buffer) const
@@ -7337,7 +7558,7 @@ index c61b70e1bb..f1ba99c839 100644
    if (m_textureHeight < newHeight)
      CLog::LogF(LOGWARNING, "allocated new texture with height of {}, requested {}", m_textureHeight,
                 newHeight);
-@@ -365,13 +391,25 @@ std::unique_ptr<CTexture> CGUIFontTTFGLES::ReallocTexture(unsigned int& newHeigh
+@@ -365,13 +391,30 @@ std::unique_ptr<CTexture> CGUIFontTTFGLES::ReallocTexture(unsigned int& newHeigh
    // their memory is reused by the next text and the GPU draws glyphs from
    // another label (.notdef boxes, changed characters).  Keep both caches on
    // PS4 unless the atlas actually shrinks or changes width.
@@ -7355,8 +7576,13 @@ index c61b70e1bb..f1ba99c839 100644
 +           newTexture->GetHeight() >= m_texture->GetHeight())
 +  {
 +    /* The atlas grew: cached vertices still carry the old V normalization.
-+     * Keep them for this frame (m_vertexTrans may still reference them) and
-+     * flush at the next Begin(), when the previous frame is done. */
++     * Rescale the CPU-side static cache in place instead of flushing it
++     * at the next Begin(): Begin/End alternate per control within one
++     * frame, so a deferred flush destroyed entries whose draws were
++     * already submitted this frame and labels vanished intermittently.
++     * Only the GPU dynamic cache (baked UVs) is flushed at Begin(). */
++    if (oldScaleY > 0.0f && oldScaleY != m_textureScaleY)
++      m_staticCache.RescaleStaticVertices(oldScaleY / m_textureScaleY);
 +    m_cachesNeedFlush = true;
 +  }
 +  else
@@ -7504,7 +7730,7 @@ index 5697614ed5..504ba0d5af 100644
          m_validated = false;
          m_ok = true;
 diff --git a/xbmc/guilib/TextureBundleXBT.cpp b/xbmc/guilib/TextureBundleXBT.cpp
-index 7310d65d97..e0e849f337 100644
+index 7310d65d97..b94b0d7a7f 100644
 --- a/xbmc/guilib/TextureBundleXBT.cpp
 +++ b/xbmc/guilib/TextureBundleXBT.cpp
 @@ -20,14 +20,25 @@
@@ -7533,7 +7759,7 @@ index 7310d65d97..e0e849f337 100644
  
  #include <lzo/lzo1x.h>
  #include <lzo/lzoconf.h>
-@@ -208,49 +219,193 @@ std::optional<CTextureBundleXBT::Animation> CTextureBundleXBT::LoadAnim(const st
+@@ -208,49 +219,198 @@ std::optional<CTextureBundleXBT::Animation> CTextureBundleXBT::LoadAnim(const st
    return std::make_optional<Animation>(std::move(animation));
  }
  
@@ -7607,14 +7833,19 @@ index 7310d65d97..e0e849f337 100644
 +  static std::atomic<int64_t> lastLogUs{0};
 +  static std::atomic<bool> lowMemory{false};
 +
-+  /* steady_clock tracks CPU time on Orbis; use the wall clock. */
-+  const int64_t nowUs = CurrentHostCounter();
++  /* CurrentHostCounter() is nanoseconds on Orbis (frequency 1e9, see
++   * TimeUtils): convert to microseconds so the 50 ms / 5 s gates below are
++   * real.  Treating it as microseconds queried the kernel flexible-memory
++   * size ~1000x more often than intended during texture bursts. */
++  const int64_t nowUs = CurrentHostCounter() / 1000;
 +  int64_t last = lastCheckUs.load(std::memory_order_relaxed);
 +  if (nowUs - last >= 50000 &&
 +      lastCheckUs.compare_exchange_strong(last, nowUs, std::memory_order_relaxed))
 +  {
 +    const uint64_t flexible = KODI::MEMORY::GetAvailableFlexibleMemorySize();
-+    const bool low = flexible != 0 && flexible < deferBytes;
++    /* flex == 0 is the worst pressure (and also what a failed query returns),
++     * so it must count as low memory: small textures still load below. */
++    const bool low = flexible < deferBytes;
 +    lowMemory.store(low, std::memory_order_relaxed);
 +    if (low)
      {
@@ -8805,6 +9036,97 @@ index 4aff850606..2a8eb389d9 100644
        // Produce a vector of ChapterFrame pointers.
        std::vector<ID3v2::ChapterFrame*> chapterFrames;
        for (auto* f : it->second)
+diff --git a/xbmc/network/DNSNameCache.cpp b/xbmc/network/DNSNameCache.cpp
+index d3a76ada23..cb146fca3c 100644
+--- a/xbmc/network/DNSNameCache.cpp
++++ b/xbmc/network/DNSNameCache.cpp
+@@ -30,12 +30,33 @@
+ #include <netdb.h>
+ #include <netinet/in.h>
+ 
++#if defined(__ORBIS__)
++#include <orbis/libkernel.h>
++#endif
++
+ #if defined(TARGET_FREEBSD)
+ #include <sys/socket.h>
+ #endif
+ 
+ namespace
+ {
++/* Current time in microseconds for cache expiry.  On Orbis,
++ * std::chrono::steady_clock follows CLOCK_MONOTONIC, which advances
++ * 6-15x slower than wall time (measured on console; see
++ * docs/research/2026-12-09-ttl-y-conectividad.md), stretching the 60 s
++ * DNS TTL to 6-15 minutes.  Use the kernel process clock there instead;
++ * steady_clock is correct on other platforms. */
++int64_t DnsNowUs()
++{
++#if defined(__ORBIS__)
++  return static_cast<int64_t>(sceKernelGetProcessTime());
++#else
++  return std::chrono::duration_cast<std::chrono::microseconds>(
++             std::chrono::steady_clock::now().time_since_epoch())
++      .count();
++#endif
++}
++
+ bool IsUnusableIPv4Address(uint32_t address)
+ {
+   address = ntohl(address);
+@@ -256,8 +277,7 @@ bool CDNSNameCache::GetCached(const std::string& strHostName, std::string& strIp
+ 
+   if (auto iter = m_hostToIp.find(strHostName); iter != m_hostToIp.end())
+   {
+-    if (!iter->second.m_expirationTime ||
+-        iter->second.m_expirationTime > std::chrono::steady_clock::now())
++    if (!iter->second.m_expirationTime || iter->second.m_expirationTime.value() > DnsNowUs())
+     {
+       strIpAddress = iter->second.m_ip;
+       return true;
+@@ -286,8 +306,11 @@ bool CDNSNameCache::GetCached(const std::string& strHostName, std::string& strIp
+ void CDNSNameCache::Add(const std::string& strHostName, const std::string& strIpAddress)
+ {
+   std::lock_guard lock(m_critical);
+-  m_hostToIp.emplace(std::piecewise_construct, std::forward_as_tuple(strHostName),
+-                     std::forward_as_tuple(strIpAddress, std::chrono::steady_clock::now() + TTL));
++  m_hostToIp.emplace(
++      std::piecewise_construct, std::forward_as_tuple(strHostName),
++      std::forward_as_tuple(strIpAddress,
++                            DnsNowUs() + std::chrono::duration_cast<std::chrono::microseconds>(TTL)
++                                           .count()));
+ }
+ 
+ void CDNSNameCache::AddPermanent(const std::string& strHostName, const std::string& strIpAddress)
+@@ -297,8 +320,7 @@ void CDNSNameCache::AddPermanent(const std::string& strHostName, const std::stri
+                      std::forward_as_tuple(strIpAddress, std::nullopt));
+ }
+ 
+-CDNSNameCache::CacheEntry::CacheEntry(
+-    std::string ip, std::optional<std::chrono::steady_clock::time_point> expirationTime)
++CDNSNameCache::CacheEntry::CacheEntry(std::string ip, std::optional<int64_t> expirationTime)
+   : m_ip(std::move(ip)), m_expirationTime(expirationTime)
+ {
+ }
+diff --git a/xbmc/network/DNSNameCache.h b/xbmc/network/DNSNameCache.h
+index 1762e3bb52..a474845e58 100644
+--- a/xbmc/network/DNSNameCache.h
++++ b/xbmc/network/DNSNameCache.h
+@@ -65,10 +65,12 @@ private:
+ 
+   struct CacheEntry
+   {
+-    CacheEntry(std::string ip, std::optional<std::chrono::steady_clock::time_point> expirationTime);
++    /* Expiry in microseconds of the platform wall/process clock (see
++     * DnsNowUs in DNSNameCache.cpp); nullopt means permanent. */
++    CacheEntry(std::string ip, std::optional<int64_t> expirationUs);
+ 
+     std::string m_ip;
+-    std::optional<std::chrono::steady_clock::time_point> m_expirationTime;
++    std::optional<int64_t> m_expirationTime;
+   };
+ 
+   mutable CCriticalSection m_critical;
 diff --git a/xbmc/network/Network.cpp b/xbmc/network/Network.cpp
 index cc2c78d094..8e6e0562ac 100644
 --- a/xbmc/network/Network.cpp
@@ -9028,51 +9350,143 @@ index 7bba5e141e..8aad486962 100644
 +  std::string m_name;
  };
 diff --git a/xbmc/platform/ps4/CAESinkPS4.cpp b/xbmc/platform/ps4/CAESinkPS4.cpp
-index e9bc62d934..1a7718e398 100644
+index e9bc62d934..4eb918bbd8 100644
 --- a/xbmc/platform/ps4/CAESinkPS4.cpp
 +++ b/xbmc/platform/ps4/CAESinkPS4.cpp
-@@ -144,6 +144,7 @@ bool CAESinkPS4::Initialize(AEAudioFormat& format, std::string& device)
+@@ -56,7 +56,9 @@ void CAESinkPS4::EnumerateDevicesEx(AEDeviceInfoList& list, bool force)
+   info.m_deviceType = AE_DEVTYPE_PCM;
+   info.m_channels = AE_CH_LAYOUT_2_0;
+   info.m_sampleRates = {48000};
+-  info.m_dataFormats = {AE_FMT_S16NE, AE_FMT_FLOAT};
++  /* S16 only: the FLOAT path through AE's resampler produced an audible
++   * buzz on resampled streams while native 48 kHz was clean. */
++  info.m_dataFormats = {AE_FMT_S16NE};
+   list.push_back(info);
+ }
  
+@@ -78,12 +80,12 @@ bool CAESinkPS4::Initialize(AEAudioFormat& format, std::string& device)
+ 
+   // ActiveAE hands the sink the decoder format (planar float for FFmpeg
+   // audio).  sceAudioOut only accepts interleaved S16/float, so pick a
+-  // supported format here and let ActiveAE convert the samples.
+-  if (m_format.m_dataFormat != AE_FMT_S16NE && m_format.m_dataFormat != AE_FMT_FLOAT)
++  // supported format here and let ActiveAE convert the samples.  Always
++  // S16NE: the FLOAT sink format buzzed on every resampled stream.
++  if (m_format.m_dataFormat != AE_FMT_S16NE)
+   {
+     const AEDataFormat requested = m_format.m_dataFormat;
+-    m_format.m_dataFormat =
+-        CAEUtil::DataFormatToBits(requested) > 16 ? AE_FMT_FLOAT : AE_FMT_S16NE;
++    m_format.m_dataFormat = AE_FMT_S16NE;
+     m_format.m_frameSize = m_format.m_channelLayout.Count() *
+                            (CAEUtil::DataFormatToBits(m_format.m_dataFormat) >> 3);
+     CLog::LogF(LOGINFO, "PS4 audio: converting {} to {}",
+@@ -128,47 +130,36 @@ bool CAESinkPS4::Initialize(AEAudioFormat& format, std::string& device)
+     return false;
+   }
+ 
+-  // Output fixed-size chunks from the sink; tell AE the same period and
+-  // report one chunk as the hardware latency instead of a zero sink delay.
+-  m_format.m_frames = m_sink.GetChunkFrames();
++  // Keep ActiveAE's period (50 ms worth of frames, set above): the sink
++  // chunks internally for the hardware.  Reporting the 512-frame hardware
++  // chunk as AE's period made AE feed tiny packets in a tight loop and
++  // its clock sync dropped/repeated samples (audible buzz).  Report one
++  // hardware chunk as the latency instead of a zero sink delay.
+   m_latency = std::chrono::duration<double>(
+-      static_cast<double>(m_format.m_frames) / m_format.m_sampleRate);
++      static_cast<double>(m_sink.GetChunkFrames()) / m_format.m_sampleRate);
+   format = m_format;
+-  m_bufferLevel = 0s;
+-  m_lastUpdateUs = CurrentHostCounter() / 1000;
+ 
+   CLog::LogF(LOGINFO, "PS4 audio: sink opened at {} Hz, {} channels, {} frames", m_format.m_sampleRate,
+              m_format.m_channelLayout.Count(), m_format.m_frames);
+   return true;
+ }
+ 
++
  void CAESinkPS4::Deinitialize()
  {
 +  CLog::Log(LOGDEBUG, "PS4 audio: sink deinitialize");
    m_sink.Shutdown();
  }
  
-@@ -162,11 +163,10 @@ unsigned int CAESinkPS4::AddPackets(uint8_t** data, unsigned int frames, unsigne
- 
-   const std::chrono::duration<double> duration(static_cast<double>(frames) /
-                                                m_format.m_sampleRate);
+-void CAESinkPS4::UpdateBufferLevel()
+-{
+-  const int64_t nowUs = CurrentHostCounter() / 1000;
+-  m_bufferLevel -=
+-      std::chrono::duration<double>(static_cast<double>(nowUs - m_lastUpdateUs) / 1000000.0);
+-  m_bufferLevel = std::max(m_bufferLevel, std::chrono::duration<double>::zero());
+-  m_lastUpdateUs = nowUs;
+-}
+-
+ unsigned int CAESinkPS4::AddPackets(uint8_t** data, unsigned int frames, unsigned int offset)
+ {
+-  UpdateBufferLevel();
+-
+-  const std::chrono::duration<double> duration(static_cast<double>(frames) /
+-                                               m_format.m_sampleRate);
 -  if (m_bufferLevel + duration > m_cacheTotal)
 -  {
 -    std::this_thread::sleep_for(m_bufferLevel + duration - m_cacheTotal);
 -    UpdateBufferLevel();
 -  }
+-  m_bufferLevel += duration;
+-
 +  /* sceAudioOutOutput() already blocks until the device has room, so this
 +   * thread must not add its own sleep: doing so only increases the delay
-+   * between the game and the speaker.  m_bufferLevel is kept for GetDelay()
-+   * and is advanced by the wall-clock time the submit took. */
-   m_bufferLevel += duration;
- 
++   * between the game and the speaker.  Queue depth for GetDelay() is
++   * read back from the sink itself (pending bytes + playing chunk),
++   * which stays stable instead of sawtoothing with packet arrivals --
++   * ActiveAE's resample-ratio clock pumps on delay jitter and the
++   * result is an audible buzz on resampled streams. */
    if (data && data[0] && frames > 0)
+   {
+     const size_t bytes = static_cast<size_t>(frames) * m_format.m_frameSize;
+@@ -180,15 +171,13 @@ unsigned int CAESinkPS4::AddPackets(uint8_t** data, unsigned int frames, unsigne
+ 
+ void CAESinkPS4::GetDelay(AEDelayStatus& status)
+ {
+-  UpdateBufferLevel();
+-  status.SetDelay((m_bufferLevel + m_latency).count());
++  status.SetDelay(m_sink.GetQueuedDurationSec() + m_latency.count());
+ }
+ 
+ void CAESinkPS4::Drain()
+ {
+-  UpdateBufferLevel();
+-  std::this_thread::sleep_for(m_bufferLevel);
+-  UpdateBufferLevel();
++  std::this_thread::sleep_for(
++      std::chrono::duration<double>(m_sink.GetQueuedDurationSec() + m_latency.count()));
+ }
+ 
+ } // namespace kodi::ps4
 diff --git a/xbmc/platform/ps4/CAESinkPS4.h b/xbmc/platform/ps4/CAESinkPS4.h
-index a0ecb3e467..cab8de987b 100644
+index a0ecb3e467..201fda411c 100644
 --- a/xbmc/platform/ps4/CAESinkPS4.h
 +++ b/xbmc/platform/ps4/CAESinkPS4.h
-@@ -46,7 +46,7 @@ private:
-   void UpdateBufferLevel();
+@@ -43,13 +43,9 @@ public:
+   void Drain() override;
  
+ private:
+-  void UpdateBufferLevel();
+-
    AEAudioFormat m_format{};
 -  std::chrono::duration<double> m_cacheTotal{0.25};
 +  std::chrono::duration<double> m_cacheTotal{0.05};
    std::chrono::duration<double> m_latency{0.0};
-   std::chrono::duration<double> m_bufferLevel{};
-   int64_t m_lastUpdateUs{0};
+-  std::chrono::duration<double> m_bufferLevel{};
+-  int64_t m_lastUpdateUs{0};
+   PS4AudioSink m_sink;
+ };
+ 
 diff --git a/xbmc/platform/ps4/CMakeLists.txt b/xbmc/platform/ps4/CMakeLists.txt
-index ae6ef97c8a..4ec2ee941d 100644
+index ae6ef97c8a..1925b0be83 100644
 --- a/xbmc/platform/ps4/CMakeLists.txt
 +++ b/xbmc/platform/ps4/CMakeLists.txt
-@@ -7,15 +7,31 @@ set(SOURCES ../linux/AppParamParserLinux.cpp
+@@ -7,15 +7,33 @@ set(SOURCES ../linux/AppParamParserLinux.cpp
              ../linux/TimeUtils.cpp
              MemUtils.cpp
              PlatformFreebsd.cpp
@@ -9090,7 +9504,9 @@ index ae6ef97c8a..4ec2ee941d 100644
 +            PS4KState.cpp
 +            PS4Safety.cpp
 +            PS4Runtime.cpp
++            PS4OwnerLimits.c
 +            PS4ModuleFile.cpp
++            PS4ProcFs.cpp
              CPadPS4.cpp
              CAESinkPS4.cpp)
  
@@ -9104,7 +9520,7 @@ index ae6ef97c8a..4ec2ee941d 100644
  set(HEADERS ../linux/AppParamParserLinux.cpp
              CPUInfoFreebsd.h
              GPUInfoFreebsd.h
-@@ -23,12 +39,26 @@ set(HEADERS ../linux/AppParamParserLinux.cpp
+@@ -23,12 +41,27 @@ set(HEADERS ../linux/AppParamParserLinux.cpp
              ../linux/OptionalsReg.h
              ../linux/TimeUtils.h
              PlatformFreebsd.h
@@ -9127,10 +9543,39 @@ index ae6ef97c8a..4ec2ee941d 100644
 +            PS4Safety.h
 +            PS4Runtime.h
 +            PS4ModuleFile.h
++            PS4ProcFs.h
 +            PS4ThreadBudget.h
              CPadPS4.h
              CAESinkPS4.h)
  
+diff --git a/xbmc/platform/ps4/CPUInfoFreebsd.cpp b/xbmc/platform/ps4/CPUInfoFreebsd.cpp
+index 9f40c0bcdd..6bba5254fb 100644
+--- a/xbmc/platform/ps4/CPUInfoFreebsd.cpp
++++ b/xbmc/platform/ps4/CPUInfoFreebsd.cpp
+@@ -17,6 +17,8 @@
+ #include <vector>
+ 
+ #if defined(__ORBIS__)
++#include "platform/ps4/PS4Runtime.h"
++
+ #include <orbis/libkernel.h>
+ 
+ extern "C" int32_t sceKernelGetCpuTemperature(uint64_t* temperature);
+@@ -67,7 +69,13 @@ std::shared_ptr<CCPUInfo> CCPUInfo::GetCPUInfo()
+ CCPUInfoFreebsd::CCPUInfoFreebsd()
+ {
+ #if defined(__ORBIS__)
+-  m_cpuCount = 8;
++  /* Ask the FreeBSD kernel instead of assuming: 8 is the fallback if the
++   * sysctl conversation fails. */
++  int count = 0;
++  size_t countLength = sizeof(count);
++  m_cpuCount = (PS4SysctlByName("hw.ncpu", &count, &countLength, nullptr, 0) == 0 && count > 0)
++                   ? count
++                   : 8;
+ #else
+   int count = 0;
+   size_t countLength = sizeof(count);
 diff --git a/xbmc/platform/ps4/CPadPS4.cpp b/xbmc/platform/ps4/CPadPS4.cpp
 index 8b5a30637d..be1ab99f40 100644
 --- a/xbmc/platform/ps4/CPadPS4.cpp
@@ -9300,29 +9745,135 @@ index 64712cc58d..cf6f5cea26 100644
 +#pragma clang diagnostic pop
 +#endif
 diff --git a/xbmc/platform/ps4/PS4AudioSink.cpp b/xbmc/platform/ps4/PS4AudioSink.cpp
-index ac08128915..827170f774 100644
+index ac08128915..40b70028da 100644
 --- a/xbmc/platform/ps4/PS4AudioSink.cpp
 +++ b/xbmc/platform/ps4/PS4AudioSink.cpp
-@@ -97,23 +97,18 @@ void PS4AudioSink::Submit(const void* pcm, std::size_t bytes)
+@@ -2,6 +2,9 @@
+ 
+ #include "utils/log.h"
+ 
++#include <chrono>
++#include <cstring>
++
+ #if defined(__ORBIS__) || defined(PS4)
+ extern "C" {
+ #include <orbis/AudioOut.h>
+@@ -17,6 +20,33 @@ constexpr int32_t VOLUME_FLAGS = 0x3; // left and right channel
+ 
+ #if defined(__ORBIS__) || defined(PS4)
+ bool g_audio_out_initialized = false;
++
++/* The MAIN AudioOut port allows a single open at a time and Kodi
++ * destroys/recreates the sink per stream: opening a second port while
++ * the previous stream's sink is still closing made InitSink fail
++ * intermittently.  Share one port across sink instances (the format
++ * negotiated with ActiveAE is always stereo at 48 kHz here) and close
++ * it only when the last user goes away. */
++int32_t& SharedPort()
++{
++  static int32_t handle = 0;
++  return handle;
++}
++int& SharedPortRefs()
++{
++  static int refs = 0;
++  return refs;
++}
++bool& SharedPortFloat()
++{
++  static bool value = false;
++  return value;
++}
++uint32_t& SharedPortChannels()
++{
++  static uint32_t value = 0;
++  return value;
++}
+ #endif
+ } // namespace
+ 
+@@ -33,7 +63,9 @@ bool PS4AudioSink::Initialize(uint32_t sample_rate, uint32_t channels, bool floa
+   frame_size_ = channels_ * (float_format ? sizeof(float) : sizeof(int16_t));
+   chunk_frames_ = CHUNK_FRAMES;
+   chunk_bytes_ = chunk_frames_ * frame_size_;
++  chunk_buf_.assign(chunk_bytes_, 0);
+   pending_.clear();
++  pending_bytes_ = 0;
+   pending_offset_ = 0;
+   first_submit_ = true;
+ 
+@@ -41,6 +73,22 @@ bool PS4AudioSink::Initialize(uint32_t sample_rate, uint32_t channels, bool floa
+   if (port_handle_ > 0)
+     return true;
+ 
++  if (SharedPort() > 0 && SharedPortFloat() == float_format &&
++      SharedPortChannels() == channels)
++  {
++    port_handle_ = SharedPort();
++    ++SharedPortRefs();
++    SetVolume(volume_);
++    initialized_ = true;
++    return true;
++  }
++  if (SharedPort() > 0)
++  {
++    sceAudioOutClose(SharedPort());
++    SharedPort() = 0;
++    SharedPortRefs() = 0;
++  }
++
+   if (!g_audio_out_initialized)
+   {
+     // libSceAudioOut is not resident; resolve it before the first import.
+@@ -82,6 +130,11 @@ bool PS4AudioSink::Initialize(uint32_t sample_rate, uint32_t channels, bool floa
+             "PS4 audio: AudioOut handle={} format={} rate={} channels={} chunk={} frames",
+             port_handle_, format, sample_rate_, channels_, chunk_frames_);
+ 
++  SharedPort() = port_handle_;
++  SharedPortRefs() = 1;
++  SharedPortFloat() = float_format;
++  SharedPortChannels() = channels;
++
+   SetVolume(volume_);
+   initialized_ = true;
+   return true;
+@@ -97,44 +150,82 @@ void PS4AudioSink::Submit(const void* pcm, std::size_t bytes)
      return;
  
    const auto* src = static_cast<const uint8_t*>(pcm);
 -  pending_.insert(pending_.end(), src, src + bytes);
--
--  while (pending_.size() - pending_offset_ >= chunk_bytes_)
--  {
--    const uint8_t* chunk = pending_.data() + pending_offset_;
  
+-  while (pending_.size() - pending_offset_ >= chunk_bytes_)
++  // Emit one chunk: wait for the previous chunk to finish playing, copy
++  // the next chunk into the owned buffer, then submit it.  The hardware
++  // may read the submitted buffer asynchronously, so it must never be
++  // handed a pointer into pending_ (which reallocates on insert) or
++  // into the caller's packet buffer (which ActiveAE recycles).
++  const auto output = [this](const uint8_t* chunk) -> bool
+   {
+-    const uint8_t* chunk = pending_.data() + pending_offset_;
+-
  #if defined(__ORBIS__) || defined(PS4)
 -    // Wait for the previous buffer before queueing the next one, matching
 -    // the OpenOrbis AudioOut sample.
-+  // Wait for the previous buffer before queueing the next one, matching the
-+  // OpenOrbis AudioOut sample.
-+  const auto output = [this](const uint8_t* chunk) -> bool
-+  {
++#if defined(PS4_DIAG)
++    const auto wait_t0 = std::chrono::steady_clock::now();
++#endif
      const int waitrc = sceAudioOutOutput(port_handle_, nullptr);
++#if defined(PS4_DIAG)
++    const uint64_t wait_us = static_cast<uint64_t>(
++        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() -
++                                                              wait_t0)
++            .count());
++    diag_wait_us_ += wait_us;
++    if (wait_us > diag_wait_max_us_)
++      diag_wait_max_us_ = wait_us;
++#endif
      if (waitrc < 0)
      {
++#if defined(PS4_DIAG)
++      ++diag_submit_failures_;
++#endif
        CLog::Log(LOGERROR, "PS4 audio: sceAudioOutOutput(wait) rc=0x{:08x}",
                  static_cast<uint32_t>(waitrc));
 -      pending_.clear();
@@ -9330,10 +9881,17 @@ index ac08128915..827170f774 100644
 -      return;
 +      return false;
      }
- 
-     const int rc = sceAudioOutOutput(port_handle_, chunk);
-@@ -121,19 +116,51 @@ void PS4AudioSink::Submit(const void* pcm, std::size_t bytes)
+-
+-    const int rc = sceAudioOutOutput(port_handle_, chunk);
++#endif
++    std::memcpy(chunk_buf_.data(), chunk, chunk_bytes_);
++#if defined(__ORBIS__) || defined(PS4)
++    const int rc = sceAudioOutOutput(port_handle_, chunk_buf_.data());
+     if (rc < 0)
      {
++#if defined(PS4_DIAG)
++      ++diag_submit_failures_;
++#endif
        CLog::Log(LOGERROR, "PS4 audio: sceAudioOutOutput rc=0x{:08x}",
                  static_cast<uint32_t>(rc));
 -      pending_.clear();
@@ -9341,63 +9899,67 @@ index ac08128915..827170f774 100644
 -      return;
 +      return false;
      }
++#if defined(PS4_DIAG)
++    if (++diag_chunks_ % 512 == 0)
++    {
++      CLog::LogF(LOGINFO,
++                 "PS4 audio stats chunks={} wait_avg_us={} wait_max_us={} failures={}",
++                 diag_chunks_, diag_wait_us_ / diag_chunks_, diag_wait_max_us_,
++                 diag_submit_failures_);
++    }
++#endif
      if (first_submit_)
      {
        CLog::Log(LOGINFO, "PS4 audio: first output queued ({} bytes/chunk)", chunk_bytes_);
        first_submit_ = false;
      }
+-#else
+-    (void)chunk;
+ #endif
 +    return true;
 +  };
- #else
--    (void)chunk;
-+  const auto output = [](const uint8_t*) -> bool { return true; };
- #endif
- 
-+  // The common case is a whole number of chunks and no partial chunk left
-+  // over: submit straight from the caller's buffer instead of copying it
-+  // through pending_.
-+  if (pending_.empty())
-+  {
-+    while (bytes >= chunk_bytes_)
-+    {
-+      if (!output(src))
-+      {
-+        pending_.clear();
-+        pending_offset_ = 0;
-+        return;
-+      }
-+      src += chunk_bytes_;
-+      bytes -= chunk_bytes_;
-+    }
-+    if (bytes > 0)
-+      pending_.assign(src, src + bytes);
-+    pending_offset_ = 0;
-+    return;
-+  }
 +
 +  pending_.insert(pending_.end(), src, src + bytes);
-+
++  pending_bytes_ += bytes;
+ 
 +  while (pending_.size() - pending_offset_ >= chunk_bytes_)
 +  {
 +    if (!output(pending_.data() + pending_offset_))
 +    {
 +      pending_.clear();
 +      pending_offset_ = 0;
++      pending_bytes_ = 0;
 +      return;
 +    }
      pending_offset_ += chunk_bytes_;
++    pending_bytes_ -= chunk_bytes_;
    }
  
-@@ -175,6 +202,8 @@ void PS4AudioSink::Shutdown()
+   if (pending_offset_ > 0)
+@@ -174,17 +265,29 @@ void PS4AudioSink::Shutdown()
+ #if defined(__ORBIS__) || defined(PS4)
    if (port_handle_ > 0)
    {
-     const int rc = sceAudioOutClose(port_handle_);
-+    CLog::Log(LOGINFO, "PS4 audio: AudioOut close handle={} rc=0x{:08x}", port_handle_,
-+              static_cast<uint32_t>(rc));
-     if (rc < 0)
-       CLog::Log(LOGERROR, "PS4 audio: sceAudioOutClose rc=0x{:08x}",
+-    const int rc = sceAudioOutClose(port_handle_);
+-    if (rc < 0)
+-      CLog::Log(LOGERROR, "PS4 audio: sceAudioOutClose rc=0x{:08x}",
++    if (--SharedPortRefs() <= 0)
++    {
++      const int rc = sceAudioOutClose(port_handle_);
++      CLog::Log(LOGINFO, "PS4 audio: AudioOut close handle={} rc=0x{:08x}", port_handle_,
                  static_cast<uint32_t>(rc));
-@@ -187,4 +216,9 @@ void PS4AudioSink::Shutdown()
++      if (rc < 0)
++        CLog::Log(LOGERROR, "PS4 audio: sceAudioOutClose rc=0x{:08x}",
++                  static_cast<uint32_t>(rc));
++      SharedPort() = 0;
++    }
+     port_handle_ = 0;
+   }
+ #endif
+   pending_.clear();
+   pending_offset_ = 0;
++  pending_bytes_ = 0;
+   first_submit_ = true;
    initialized_ = false;
  }
  
@@ -9408,10 +9970,17 @@ index ac08128915..827170f774 100644
 +
  } // namespace kodi::ps4
 diff --git a/xbmc/platform/ps4/PS4AudioSink.h b/xbmc/platform/ps4/PS4AudioSink.h
-index 0216c3ff1f..a0f38f119f 100644
+index 0216c3ff1f..23be282c34 100644
 --- a/xbmc/platform/ps4/PS4AudioSink.h
 +++ b/xbmc/platform/ps4/PS4AudioSink.h
-@@ -10,6 +10,9 @@ namespace kodi::ps4
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include <atomic>
+ #include <cstddef>
+ #include <cstdint>
+ #include <vector>
+@@ -10,6 +11,9 @@ namespace kodi::ps4
  class PS4AudioSink
  {
  public:
@@ -9421,11 +9990,87 @@ index 0216c3ff1f..a0f38f119f 100644
    bool Initialize(uint32_t sample_rate, uint32_t channels, bool float_format);
    void Submit(const void* pcm, std::size_t bytes);
    void SetVolume(float volume);
+@@ -17,8 +21,24 @@ public:
+ 
+   uint32_t GetChunkFrames() const { return chunk_frames_; }
+ 
++  /* Duration of audio already accepted by this sink (pending bytes not
++   * yet emitted plus the chunk currently playing), in seconds.  This is
++   * the honest sink queue depth ActiveAE's clock needs: unlike a
++   * wall-clock credit model it does not sawtooth with packet arrivals. */
++  double GetQueuedDurationSec() const
++  {
++    if (!initialized_ || sample_rate_ == 0 || frame_size_ == 0)
++      return 0.0;
++    const std::size_t pendingBytes = pending_bytes_.load(std::memory_order_relaxed);
++    const double pendingSec =
++        static_cast<double>(pendingBytes) / frame_size_ / static_cast<double>(sample_rate_);
++    const double playingSec =
++        static_cast<double>(chunk_frames_) / static_cast<double>(sample_rate_);
++    return pendingSec + playingSec;
++  }
++
+ private:
+-  static constexpr uint32_t CHUNK_FRAMES = 512;
++  static constexpr uint32_t CHUNK_FRAMES = 1024;
+ 
+   uint32_t sample_rate_ = 48000;
+   uint32_t channels_ = 2;
+@@ -31,6 +51,21 @@ private:
+   int32_t port_handle_ = 0;
+   std::vector<uint8_t> pending_;
+   std::size_t pending_offset_ = 0;
++  /* Queued-but-not-emitted bytes, updated only by Submit() and read by
++   * GetDelay() on AE's clock thread: atomic so the delay stays honest
++   * without ever touching pending_ cross-thread. */
++  std::atomic<std::size_t> pending_bytes_{0};
++  /* Single hardware-owned chunk buffer.  sceAudioOutOutput may keep
++   * reading the submitted buffer asynchronously, so chunks are only
++   * ever handed over from here, and only overwritten after the wait
++   * call that reports the previous chunk finished playing. */
++  std::vector<uint8_t> chunk_buf_;
++#if defined(PS4_DIAG)
++  uint64_t diag_chunks_ = 0;
++  uint64_t diag_wait_us_ = 0;
++  uint64_t diag_wait_max_us_ = 0;
++  uint64_t diag_submit_failures_ = 0;
++#endif
+ };
+ 
+ } // namespace kodi::ps4
 diff --git a/xbmc/platform/ps4/PS4DatabaseLocks.cpp b/xbmc/platform/ps4/PS4DatabaseLocks.cpp
-index e6248b5341..3fad257a4d 100644
+index e6248b5341..d1e43c5f19 100644
 --- a/xbmc/platform/ps4/PS4DatabaseLocks.cpp
 +++ b/xbmc/platform/ps4/PS4DatabaseLocks.cpp
-@@ -81,6 +81,67 @@ void CleanDatabaseFolder(const std::string& folder)
+@@ -17,7 +17,6 @@
+ #include <vector>
+ 
+ #include <dirent.h>
+-#include <sys/stat.h>
+ #include <unistd.h>
+ 
+ namespace
+@@ -25,6 +24,19 @@ namespace
+ 
+ constexpr const char* LOCK_SUFFIX = ".lock";
+ 
++/* Directory test without struct stat: the PS4 kernel's stat layout does
++ * not match the SDK struct stat (see CleanDatabaseFolder below), so
++ * S_ISDIR(st.st_mode) can miss real directories and the scans below would
++ * never recurse into them.  Opening the path as a directory is definitive. */
++bool IsDirectory(const std::string& path)
++{
++  DIR* dir = opendir(path.c_str());
++  if (!dir)
++    return false;
++  closedir(dir);
++  return true;
++}
++
+ bool EndsWithLock(const std::string& name)
+ {
+   const std::string suffix{LOCK_SUFFIX};
+@@ -81,6 +93,65 @@ void CleanDatabaseFolder(const std::string& folder)
    }
  }
  
@@ -9452,8 +10097,7 @@ index e6248b5341..3fad257a4d 100644
 +      continue;
 +
 +    const std::string path = folder + "/" + name;
-+    struct stat st = {};
-+    if (stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode))
++    if (IsDirectory(path))
 +      subdirs.push_back(path);
 +  }
 +  closedir(dir);
@@ -9480,8 +10124,7 @@ index e6248b5341..3fad257a4d 100644
 +      continue;
 +
 +    const std::string path = addonData + "/" + name;
-+    struct stat st = {};
-+    if (stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode))
++    if (IsDirectory(path))
 +      addonFolders.push_back(path);
 +  }
 +  closedir(dir);
@@ -9493,7 +10136,17 @@ index e6248b5341..3fad257a4d 100644
  void CleanProfileDatabases(const std::string& userDataFolder)
  {
    CleanDatabaseFolder(userDataFolder + "/Database");
-@@ -118,7 +179,9 @@ void RemoveStaleDatabaseLocks(const std::string& userDataFolder)
+@@ -98,8 +169,7 @@ void CleanProfileDatabases(const std::string& userDataFolder)
+       continue;
+ 
+     const std::string path = profilesFolder + "/" + name;
+-    struct stat st = {};
+-    if (stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode))
++    if (IsDirectory(path))
+       profileNames.push_back(name);
+   }
+   closedir(profiles);
+@@ -118,7 +188,9 @@ void RemoveStaleDatabaseLocks(const std::string& userDataFolder)
    if (userDataFolder.empty())
      return;
  
@@ -9691,16 +10344,18 @@ index 556e34adda..8e659fbf31 100644
    }
  
 diff --git a/xbmc/platform/ps4/PlatformFreebsd.cpp b/xbmc/platform/ps4/PlatformFreebsd.cpp
-index 333d41d393..0b21b6ab6d 100644
+index 333d41d393..b6d2f9fbbb 100644
 --- a/xbmc/platform/ps4/PlatformFreebsd.cpp
 +++ b/xbmc/platform/ps4/PlatformFreebsd.cpp
-@@ -14,57 +14,263 @@
+@@ -14,57 +14,267 @@
  #include "utils/log.h"
  
  #include "platform/ps4/OptionalsReg.h"
 +#include "platform/ps4/PS4AllocTrace.h"
++#include "platform/ps4/PS4BulkMemory.h"
 +#include "platform/ps4/PS4MemCanary.h"
  #include "platform/ps4/PS4HardwareProfile.h"
++#include "platform/ps4/PS4Journal.h"
 +#include "platform/ps4/PS4Runtime.h"
 +#include "platform/ps4/PS4ThreadBudget.h"
  #include "utils/MemUtils.h"
@@ -9709,6 +10364,7 @@ index 333d41d393..0b21b6ab6d 100644
  #include "platform/ps4/CAESinkPS4.h"
  #include "platform/linux/powermanagement/LinuxPowerSyscall.h"
  
++#include <atomic>
 +#include <cerrno>
  #include <cstdio>
 +#include <cstdarg>
@@ -9723,6 +10379,7 @@ index 333d41d393..0b21b6ab6d 100644
  #include <iterator>
 +#include <new>
  #include <pthread.h>
++#include <sched.h>
  #include <fcntl.h>
 +#include <sys/mman.h>
  #include <sys/resource.h>
@@ -9973,7 +10630,7 @@ index 333d41d393..0b21b6ab6d 100644
    }
  
    const uint32_t netCtlModule =
-@@ -74,24 +280,403 @@ void InitPS4NetworkStack()
+@@ -74,24 +284,464 @@ void InitPS4NetworkStack()
    const int32_t netCtlInit = sceNetCtlInit();
    CLog::Log(LOGINFO, "PS4 network: sceNetCtlInit=0x{:08x}",
              static_cast<uint32_t>(netCtlInit));
@@ -10051,6 +10708,43 @@ index 333d41d393..0b21b6ab6d 100644
 +   * initialisation, before a namespace-scope constructor would have run. */
 +  static ps4thread::Budget budget;
 +  return budget;
++}
++
++/* Direct-arena thread stacks (THR-01): musl allocates every thread stack
++ * (512 KiB-1 MiB after the tuning above) from the flexible pool - the same
++ * pool that textures, flex malloc and mmap compete for, and the one that
++ * hits flex=0 under PVR/logo load.  Serving stacks from direct memory
++ * (4.5 GiB, otherwise reserved for the arena) removes ~35 stacks from flex
++ * permanently.  Opt-in via PS4_THREAD_STACKS_DIRECT=1 or the marker
++ * /data/kodi-ps4/thread-stacks-direct until validated on console. */
++pthread_key_t g_directStackKey = 0;
++bool g_directStackKeyOk = false;
++pthread_once_t g_directStackKeyOnce = PTHREAD_ONCE_INIT;
++
++void DirectStackDestroy(void* ptr)
++{
++  if (ptr != nullptr)
++    ps4_bulk_free(ptr);
++}
++
++void DirectStackKeyInit()
++{
++  g_directStackKeyOk = pthread_key_create(&g_directStackKey, DirectStackDestroy) == 0;
++}
++
++bool DirectThreadStacksEnabled()
++{
++  static std::atomic<int> cached{-1};
++  int value = cached.load(std::memory_order_relaxed);
++  if (value >= 0)
++    return value != 0;
++  value = 0;
++  if (const char* env = std::getenv("PS4_THREAD_STACKS_DIRECT"))
++    value = std::atoi(env) > 0 ? 1 : 0;
++  else
++    value = access("/data/kodi-ps4/thread-stacks-direct", F_OK) == 0 ? 1 : 0;
++  cached.store(value, std::memory_order_relaxed);
++  return value != 0;
 +}
 +
 +int ClampBudgetValue(long value, int minValue, int maxValue)
@@ -10179,6 +10873,9 @@ index 333d41d393..0b21b6ab6d 100644
 +  uint64_t stackBytes;
 +  bool canary;
 +  const void* caller;
++  /* Base of a direct-arena stack allocation (THR-01), or null when musl
++   * owns the stack.  Freed by a TLS destructor at thread exit. */
++  void* stackBase = nullptr;
 +};
 +
 +/* Stack "estaca": the lowest page of every created thread is set PROT_NONE
@@ -10242,8 +10939,19 @@ index 333d41d393..0b21b6ab6d 100644
 + * the crash log only records registers. */
 +bool ResolveThreadStack(uintptr_t tid, uintptr_t rsp, uintptr_t* start, uintptr_t* end)
 +{
-+  if (ThreadStackLookup(tid, start, end))
++  /* The table is a ring that is only invalidated on slot reuse, so a
++   * recycled kernel tid can match the previous thread's bounds.  Trust the
++   * entry only when the saved stack pointer lies inside it; otherwise fall
++   * through to the kernel query below. */
++  uintptr_t foundStart = 0;
++  uintptr_t foundEnd = 0;
++  if (ThreadStackLookup(tid, &foundStart, &foundEnd) &&
++      (rsp == 0 || (rsp >= foundStart && rsp < foundEnd)))
++  {
++    *start = foundStart;
++    *end = foundEnd;
 +    return true;
++  }
 +  if (rsp == 0)
 +    return false;
 +
@@ -10317,6 +11025,16 @@ index 333d41d393..0b21b6ab6d 100644
 +  ThreadStartContext context = *static_cast<ThreadStartContext*>(data);
 +  free(data);
 +
++  if (context.stackBase != nullptr)
++  {
++    /* Hand the direct-arena stack to a TLS destructor: it runs during
++     * thread cleanup while this stack is still mapped, which is the last
++     * safe point to release it (musl would free its own stacks there too). */
++    pthread_once(&g_directStackKeyOnce, DirectStackKeyInit);
++    if (g_directStackKeyOk)
++      pthread_setspecific(g_directStackKey, context.stackBase);
++  }
++
 +  g_threadCurrentId = context.id;
 +
 +  if (context.canary)
@@ -10381,7 +11099,7 @@ index 333d41d393..0b21b6ab6d 100644
  
    pthread_attr_t tuned;
    bool destroy = false;
-@@ -104,11 +689,90 @@ extern "C" int __wrap_pthread_create(pthread_t* thread, const pthread_attr_t* at
+@@ -104,28 +754,793 @@ extern "C" int __wrap_pthread_create(pthread_t* thread, const pthread_attr_t* at
      destroy = true;
    }
  
@@ -10421,6 +11139,10 @@ index 333d41d393..0b21b6ab6d 100644
 +    context->stackBytes = stackBytes;
 +    context->canary = g_threadEnabled;
 +    context->caller = __builtin_return_address(0);
++    /* malloc does not run the NSDMI: stackBase must be cleared explicitly,
++     * or heap garbage reads as a direct-stack allocation and the TLS
++     * destructor frees it at thread exit (misaligned-free spam in bb). */
++    context->stackBase = nullptr;
 +
 +    if (!ThreadBudget().Reserve(stackBytes))
 +    {
@@ -10452,6 +11174,25 @@ index 333d41d393..0b21b6ab6d 100644
 +                      static_cast<unsigned long long>(budget.stackBytes),
 +                      static_cast<unsigned long long>(budget.peakStackBytes));
 +    }
++    if (!customStack && DirectThreadStacksEnabled())
++    {
++      /* Serve the stack from the direct arena (THR-01).  One extra page
++       * (16 KiB on Orbis, via getpagesize()) below the stack absorbs
++       * shallow overflows; arena mappings have no kernel guard page, so
++       * the diag stack guard simply does not arm for these threads.  Falls
++       * back to a musl stack when allocation fails. */
++      const size_t stackPage = static_cast<size_t>(getpagesize());
++      void* stackBase = ps4_bulk_alloc_ex(stackSize + stackPage, "thread-stack", PS4_BULK_DIRECT,
++                                          PS4_BULK_DOMAIN_P0);
++      if (stackBase != nullptr)
++      {
++        void* stackAddr = static_cast<char*>(stackBase) + stackPage;
++        if (pthread_attr_setstack(&tuned, stackAddr, stackSize) == 0)
++          context->stackBase = stackBase;
++        else
++          ps4_bulk_free(stackBase);
++      }
++    }
 +    start = ThreadStartTrampoline;
 +    arg = context;
 +  }
@@ -10470,12 +11211,40 @@ index 333d41d393..0b21b6ab6d 100644
 +  if (result != 0 && context)
 +  {
 +    ThreadBudget().Release(context->stackBytes);
++    if (context->stackBase != nullptr)
++      ps4_bulk_free(context->stackBase);
 +    free(context);
 +  }
    if (destroy)
      pthread_attr_destroy(&tuned);
    return result;
-@@ -119,13 +783,583 @@ void WriteStartupTrace(const char*)
+ }
+ 
++/* pthread_once ABI mismatch: the OpenOrbis headers declare pthread_once_t
++ * as a 4-byte int (PTHREAD_ONCE_INIT=0), but the symbol imported from the
++ * system library expects the kernel's larger FreeBSD control structure and
++ * writes past the 4 bytes every caller allocated (same finding as
++ * DolphinPS4's runtime).  Implement the 4-byte state machine in userspace:
++ * 0 = not run, 1 = running, 2 = done. */
++extern "C" int __wrap_pthread_once(pthread_once_t* onceControl, void (*initRoutine)(void))
++{
++  auto* state = reinterpret_cast<int*>(onceControl);
++  if (__atomic_load_n(state, __ATOMIC_ACQUIRE) == 2)
++    return 0;
++  int expected = 0;
++  if (__atomic_compare_exchange_n(state, &expected, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
++  {
++    initRoutine();
++    __atomic_store_n(state, 2, __ATOMIC_RELEASE);
++    return 0;
++  }
++  while (__atomic_load_n(state, __ATOMIC_ACQUIRE) != 2)
++    sched_yield();
++  return 0;
++}
++
+ /* The glshim links this weak hook; the release build does not trace. */
+ void WriteStartupTrace(const char*)
  {
  }
  
@@ -10644,11 +11413,18 @@ index 333d41d393..0b21b6ab6d 100644
 +  CrashRegisterSnapshot snapshot;
 +  for (size_t i = 0; i < std::size(snapshot.mc); ++i)
 +    snapshot.mc[i] = uc->uc_mcontext.gregs[i];
-+  snapshot.rip = snapshot.mc[23];
++  /* The kernel's mcontext does NOT follow the gregs order declared by the
++   * SDK's bits/signal.h on this platform: in every collected crash the real
++   * stack pointer was in slot 26 while the SDK's REG_RSP slot held a heap
++   * pointer or zero (the thread stack range is resolved from the port's own
++   * thread table, so that comparison is independent of this choice).  Keep
++   * the empirically backed rsp and dump the raw context below: the layout is
++   * settled offline from a real crash, not guessed here.  cr2=22 has matched
++   * the observed fault read every time. */
++  snapshot.rip = 0; /* selected from candidates by the caller, which knows the image range */
 +  snapshot.rsp = snapshot.mc[26];
-+  /* Best-effort FreeBSD register slots; the raw mc[] dump is authoritative. */
-+  snapshot.rbp = snapshot.mc[8];
-+  snapshot.rax = snapshot.mc[6];
++  snapshot.rbp = 0; /* unknown layout: a wrong rbp would make the frame walk read garbage */
++  snapshot.rax = snapshot.mc[13];
 +  snapshot.cr2 = snapshot.mc[22];
 +
 +  uintptr_t stackStart = 0;
@@ -10658,6 +11434,35 @@ index 333d41d393..0b21b6ab6d 100644
 +  snapshot.stackStart = stackStart;
 +  snapshot.stackEnd = stackEnd;
 +  return snapshot;
++}
++
++/* Raw ucontext words: the delivered layout differs from the SDK header, so
++ * the exact register offsets are aligned offline from this dump. */
++void PS4CrashWriteRawContext(const ucontext_t* uc)
++{
++  int fd = g_crashFd;
++  const bool closeAfter = fd < 0;
++  if (closeAfter)
++  {
++    fd = open(kCrashLog, O_WRONLY | O_CREAT | O_APPEND, 0644);
++    if (fd < 0)
++      return;
++  }
++  const auto* words = reinterpret_cast<const uintptr_t*>(uc);
++  char line[96];
++  for (int i = 0; i < 64; ++i)
++  {
++    const int len = snprintf(line, sizeof(line), "  uc-raw[%02d]=0x%016llx\n", i,
++                             static_cast<unsigned long long>(words[i]));
++    if (len > 0)
++    {
++      const size_t total = static_cast<size_t>(len) < sizeof(line) ? static_cast<size_t>(len)
++                                                                  : sizeof(line) - 1;
++      (void)write(fd, line, total);
++    }
++  }
++  if (closeAfter)
++    close(fd);
 +}
 +
 +void PS4CrashWriteMc(const CrashRegisterSnapshot& regs)
@@ -10714,7 +11519,22 @@ index 333d41d393..0b21b6ab6d 100644
 +  uintptr_t stackEnd = 0;
 +  const bool stackKnown = ResolveThreadStack(reinterpret_cast<uintptr_t>(pthread_self()), rsp,
 +                                             &stackStart, &stackEnd);
-+  const uintptr_t rip = regs.rip;
++  uintptr_t rip = regs.rip;
++  if (rip < imageBase || rip >= imageEnd)
++  {
++    /* The delivered mcontext layout is unknown (see CrashReadRegisters):
++     * take the first dumped slot that points into the image. */
++    static constexpr size_t kRipCandidates[] = {16, 23, 31};
++    rip = 0;
++    for (const size_t slot : kRipCandidates)
++    {
++      if (regs.mc[slot] >= imageBase && regs.mc[slot] < imageEnd)
++      {
++        rip = regs.mc[slot];
++        break;
++      }
++    }
++  }
 +  const uintptr_t ripOff = (rip >= imageBase && rip < imageEnd) ? rip - imageBase : 0;
 +  char line[256];
 +  int len = snprintf(
@@ -10868,6 +11688,19 @@ index 333d41d393..0b21b6ab6d 100644
 +      PS4CrashWrite(tag, 0, nullptr, false);
 +    PS4CrashWriteMc(regs);
 +    PS4CrashWriteCallerFrames(regs);
++    PS4CrashWriteRawContext(uc);
++    /* Mirror the signal into the runtime journal without blocking: the
++     * handler only tries the journal lock and gives up if a writer holds
++     * it.  Registers are the only reliable context here (the handler's own
++     * unwinder frames are not). */
++    char journalText[192];
++    const int journalLen = snprintf(
++        journalText, sizeof(journalText), "evt=crash sig=%d rip=0x%llx rsp=0x%llx cr2=0x%llx",
++        sig, static_cast<unsigned long long>(regs.rip),
++        static_cast<unsigned long long>(regs.rsp),
++        static_cast<unsigned long long>(regs.cr2));
++    if (journalLen > 0)
++      ps4journal::EventSignal("crash", 2, journalText);
 +  }
 +
 +  char crashTag[64];
@@ -10963,9 +11796,11 @@ index 333d41d393..0b21b6ab6d 100644
 +
 +void InstallPS4CrashHandler()
 +{
-+  /* Diagnostic switch: create /data/kodi-ps4/crash-handler over FTP (or set
-+   * PS4_CRASH_HANDLER=1) before launch.  Release runs stay trace-free. */
-+  if (!getenv("PS4_CRASH_HANDLER") && access("/data/kodi-ps4/crash-handler", F_OK) != 0)
++  /* Installed by default: the handler only runs on a fatal signal, so
++   * a normal boot pays just the 64 KiB altstack.  Opt out with
++   * PS4_CRASH_HANDLER=0; the data marker still forces it on. */
++  if (const char* env = getenv("PS4_CRASH_HANDLER");
++      env != nullptr && std::strcmp(env, "0") == 0)
 +    return;
 +
 +  /* One crash log per boot.  Archive the previous session before opening the
@@ -11009,6 +11844,8 @@ index 333d41d393..0b21b6ab6d 100644
 +
 +  std::set_new_handler(PS4NewHandler);
 +  std::set_terminate(PS4TerminateHandler);
++  CLog::Log(LOGINFO,
++            "PS4 crash handler installed (crash.log capture on fatal signals)");
 +}
 +
 +#if defined(PS4_STACK_CANARY)
@@ -11059,7 +11896,7 @@ index 333d41d393..0b21b6ab6d 100644
    // The resources of the application (skins, system files) are shipped in
    // the package and mounted read only.  Kodi looks for them before the
    // platform is initialised, so the variable has to be set from main().
-@@ -142,6 +1376,11 @@ void PreparePS4Environment()
+@@ -142,6 +1557,11 @@ void PreparePS4Environment()
    }
  }
  
@@ -11071,7 +11908,7 @@ index 333d41d393..0b21b6ab6d 100644
  CPlatform* CPlatform::CreateInstance()
  {
    return new CPlatformPs4();
-@@ -149,20 +1388,32 @@ CPlatform* CPlatform::CreateInstance()
+@@ -149,20 +1569,32 @@ CPlatform* CPlatform::CreateInstance()
  
  bool CPlatformPs4::InitStageOne()
  {
@@ -11104,7 +11941,7 @@ index 333d41d393..0b21b6ab6d 100644
  
    setenv("OS", "Linux", true); // for python scripts that check the OS
  
-@@ -219,3 +1470,192 @@ bool CPlatformPs4::InitStageOne()
+@@ -219,3 +1651,323 @@ bool CPlatformPs4::InitStageOne()
  
    return true;
  }
@@ -11138,41 +11975,49 @@ index 333d41d393..0b21b6ab6d 100644
 +
 +int ToBsdMsgFlags(int flags)
 +{
-+  int out = flags & ~(kLinuxMsgMore | kLinuxMsgCmsgCloexec);
-+  auto move = [&](int from, int to)
-+  {
-+    if (flags & from)
-+    {
-+      out &= ~from;
-+      out |= to;
-+    }
-+  };
-+  move(kLinuxMsgEor, kBsdMsgEor);
-+  move(kLinuxMsgTrunc, kBsdMsgTrunc);
-+  move(kLinuxMsgCtrunc, kBsdMsgCtrunc);
-+  move(kLinuxMsgWaitAll, kBsdMsgWaitAll);
-+  move(kLinuxMsgDontWait, kBsdMsgDontWait);
-+  move(kLinuxMsgNoSignal, kBsdMsgNoSignal);
++  /* Several Linux and BSD bits share numeric values (Linux MSG_DONTWAIT is
++   * BSD MSG_WAITALL, Linux MSG_EOR is BSD MSG_DONTWAIT, ...), so clearing
++   * each source bit while setting its target corrupts combinations: with
++   * WAITALL|DONTWAIT the DONTWAIT move cleared the WAITALL bit just set.
++   * Clear every translated Linux bit first, then set the BSD bits from the
++   * original flags. */
++  constexpr int kLinuxTranslated = kLinuxMsgEor | kLinuxMsgTrunc | kLinuxMsgCtrunc |
++                                   kLinuxMsgWaitAll | kLinuxMsgDontWait | kLinuxMsgNoSignal;
++  int out = flags & ~(kLinuxTranslated | kLinuxMsgMore | kLinuxMsgCmsgCloexec);
++  if (flags & kLinuxMsgEor)
++    out |= kBsdMsgEor;
++  if (flags & kLinuxMsgTrunc)
++    out |= kBsdMsgTrunc;
++  if (flags & kLinuxMsgCtrunc)
++    out |= kBsdMsgCtrunc;
++  if (flags & kLinuxMsgWaitAll)
++    out |= kBsdMsgWaitAll;
++  if (flags & kLinuxMsgDontWait)
++    out |= kBsdMsgDontWait;
++  if (flags & kLinuxMsgNoSignal)
++    out |= kBsdMsgNoSignal;
 +  return out;
 +}
 +
 +int ToLinuxMsgFlags(int flags)
 +{
-+  int out = flags;
-+  auto move = [&](int from, int to)
-+  {
-+    if (flags & from)
-+    {
-+      out &= ~from;
-+      out |= to;
-+    }
-+  };
-+  move(kBsdMsgEor, kLinuxMsgEor);
-+  move(kBsdMsgTrunc, kLinuxMsgTrunc);
-+  move(kBsdMsgCtrunc, kLinuxMsgCtrunc);
-+  move(kBsdMsgWaitAll, kLinuxMsgWaitAll);
-+  move(kBsdMsgDontWait, kLinuxMsgDontWait);
-+  move(kBsdMsgNoSignal, kLinuxMsgNoSignal);
++  /* Same collision as ToBsdMsgFlags in the return direction (kernel
++   * msg_flags): clear every translated BSD bit first, then set Linux bits. */
++  constexpr int kBsdTranslated = kBsdMsgEor | kBsdMsgTrunc | kBsdMsgCtrunc |
++                                 kBsdMsgWaitAll | kBsdMsgDontWait | kBsdMsgNoSignal;
++  int out = flags & ~kBsdTranslated;
++  if (flags & kBsdMsgEor)
++    out |= kLinuxMsgEor;
++  if (flags & kBsdMsgTrunc)
++    out |= kLinuxMsgTrunc;
++  if (flags & kBsdMsgCtrunc)
++    out |= kLinuxMsgCtrunc;
++  if (flags & kBsdMsgWaitAll)
++    out |= kLinuxMsgWaitAll;
++  if (flags & kBsdMsgDontWait)
++    out |= kLinuxMsgDontWait;
++  if (flags & kBsdMsgNoSignal)
++    out |= kLinuxMsgNoSignal;
 +  return out;
 +}
 +} // namespace
@@ -11238,6 +12083,41 @@ index 333d41d393..0b21b6ab6d 100644
 +}
 +
 +
++extern "C" int __real_clock_gettime(clockid_t id, struct timespec* tp);
++
++/* Sony's CLOCK_MONOTONIC (and the RAW/COARSE variants) advances several
++ * times slower than wall time on Orbis (measured 0.55 s per 2 s wall).
++ * Every monotonic-based deadline in libcurl, OpenSSL, libc++ and CPython
++ * is stretched by the same factor - the ~5 s TLS handshakes measured by
++ * the PS4NET canary are one symptom.  Return the kernel process clock
++ * (microseconds) instead.  References from inside musl itself are not
++ * wrapped; they keep the kernel clock. */
++extern "C" int __wrap_clock_gettime(clockid_t id, struct timespec* tp)
++{
++  if (tp == nullptr)
++  {
++    errno = EINVAL;
++    return -1;
++  }
++#if defined(__ORBIS__)
++  bool monotonic = id == CLOCK_MONOTONIC;
++#if defined(CLOCK_MONOTONIC_RAW)
++  monotonic = monotonic || id == CLOCK_MONOTONIC_RAW;
++#endif
++#if defined(CLOCK_MONOTONIC_COARSE)
++  monotonic = monotonic || id == CLOCK_MONOTONIC_COARSE;
++#endif
++  if (monotonic)
++  {
++    const uint64_t us = sceKernelGetProcessTime();
++    tp->tv_sec = static_cast<time_t>(us / 1000000ULL);
++    tp->tv_nsec = static_cast<long>((us % 1000000ULL) * 1000ULL);
++    return 0;
++  }
++#endif
++  return __real_clock_gettime(id, tp);
++}
++
 +extern "C" int __real_clock_nanosleep(clockid_t id,
 +                                      int flags,
 +                                      const struct timespec* req,
@@ -11253,11 +12133,22 @@ index 333d41d393..0b21b6ab6d 100644
 +                                      const struct timespec* req,
 +                                      struct timespec* rem)
 +{
-+  if (id != CLOCK_MONOTONIC || (flags & TIMER_ABSTIME) == 0 || req == nullptr)
++  /* Match __wrap_clock_gettime: every monotonic variant it translates must
++   * also convert absolute deadlines here, or an absolute RAW/COARSE deadline
++   * reaches OpenOrbis' clock_nanosleep as a relative duration (a sleep of
++   * roughly the process uptime). */
++  bool monotonic = id == CLOCK_MONOTONIC;
++#if defined(CLOCK_MONOTONIC_RAW)
++  monotonic = monotonic || id == CLOCK_MONOTONIC_RAW;
++#endif
++#if defined(CLOCK_MONOTONIC_COARSE)
++  monotonic = monotonic || id == CLOCK_MONOTONIC_COARSE;
++#endif
++  if (!monotonic || (flags & TIMER_ABSTIME) == 0 || req == nullptr)
 +    return __real_clock_nanosleep(id, flags, req, rem);
 +
 +  struct timespec now = {};
-+  if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
++  if (clock_gettime(id, &now) != 0)
 +    return errno;
 +
 +  int64_t seconds = static_cast<int64_t>(req->tv_sec) - now.tv_sec;
@@ -11274,6 +12165,83 @@ index 333d41d393..0b21b6ab6d 100644
 +  if (nanosleep(&relative, rem) == 0)
 +    return 0;
 +  return errno;
++}
++
++/* The runtime must converse with the FreeBSD sysctl tree, but OpenOrbis'
++ * <sys/sysctl.h> is an inline stub that always returns -1 (without even
++ * setting errno) and its syscall() returns ENOSYS.  Issue the __sysctl
++ * syscall (202) directly, the same way PS4KState does for kern.proc.all,
++ * and resolve dotted names through the kernel's CTL_SYSCTL_NAME2OID node
++ * so no MIB numbers are hard-coded. */
++namespace
++{
++long RawKernelSysctl(const int* mib, unsigned int len, void* oldp, size_t* oldlenp,
++                     const void* newp, size_t newlen)
++{
++  register long r10 __asm__("r10") = reinterpret_cast<long>(oldlenp);
++  register long r8 __asm__("r8") = reinterpret_cast<long>(newp);
++  register long r9 __asm__("r9") = static_cast<long>(newlen);
++  long rax = 202 /* SYS___sysctl */;
++  long rdx = reinterpret_cast<long>(oldp);
++  long rdi = reinterpret_cast<long>(mib);
++  long rsi = len;
++  unsigned char failed = 0;
++  __asm__ volatile("syscall\n\tsetc %1"
++                   : "+a"(rax), "=qm"(failed), "+d"(rdx), "+r"(r10), "+r"(r8), "+r"(r9),
++                     "+D"(rdi), "+S"(rsi)
++                   :
++                   : "rcx", "r11", "memory", "cc");
++  return failed ? -rax : 0;
++}
++
++int KernelSysctl(const int* mib, unsigned int len, void* oldp, size_t* oldlenp, const void* newp,
++                 size_t newlen)
++{
++  const long result = RawKernelSysctl(mib, len, oldp, oldlenp, newp, newlen);
++  if (result != 0)
++  {
++    errno = static_cast<int>(-result);
++    return -1;
++  }
++  return 0;
++}
++} // namespace
++
++extern "C" int PS4SysctlByName(const char* name, void* oldp, size_t* oldlenp, const void* newp,
++                               size_t newlen)
++{
++  if (name == nullptr)
++  {
++    errno = EFAULT;
++    return -1;
++  }
++  constexpr int kCtlSysctl = 0;
++  constexpr int kCtlSysctlName2Oid = 3;
++  constexpr size_t kCtlMaxName = 32;
++  int path[kCtlMaxName];
++  const int name2oid[] = {kCtlSysctl, kCtlSysctlName2Oid};
++  size_t pathlen = sizeof(path);
++  if (KernelSysctl(name2oid, 2, path, &pathlen, name, std::strlen(name) + 1) != 0)
++    return -1;
++  const unsigned int count = static_cast<unsigned int>(pathlen / sizeof(int));
++  if (count == 0 || count > kCtlMaxName)
++  {
++    errno = EINVAL;
++    return -1;
++  }
++  return KernelSysctl(path, count, oldp, oldlenp, newp, newlen);
++}
++
++extern "C" int __wrap_sysctl(const int* mib, unsigned int len, void* oldp, size_t* oldlenp,
++                             const void* newp, size_t newlen)
++{
++  return KernelSysctl(mib, len, oldp, oldlenp, newp, newlen);
++}
++
++extern "C" int __wrap_sysctlbyname(const char* name, void* oldp, size_t* oldlenp, const void* newp,
++                                   size_t newlen)
++{
++  return PS4SysctlByName(name, oldp, oldlenp, newp, newlen);
 +}
 +
 +extern "C" int __real_uname(struct utsname* name);
@@ -11356,7 +12324,7 @@ index 095585da75..337b96485f 100644
 +#endif
  }
 diff --git a/xbmc/pvr/PVRManager.cpp b/xbmc/pvr/PVRManager.cpp
-index bb546e5835..1c96a94b5e 100644
+index bb546e5835..d769be15bd 100644
 --- a/xbmc/pvr/PVRManager.cpp
 +++ b/xbmc/pvr/PVRManager.cpp
 @@ -46,6 +46,9 @@
@@ -11369,7 +12337,7 @@ index bb546e5835..1c96a94b5e 100644
  
  #include <algorithm>
  #include <memory>
-@@ -370,6 +373,9 @@ void CPVRManager::Init() const
+@@ -370,11 +373,20 @@ void CPVRManager::Init() const
  
  void CPVRManager::Start()
  {
@@ -11379,7 +12347,32 @@ index bb546e5835..1c96a94b5e 100644
    std::unique_lock initLock(m_startStopMutex);
  
    // Prevent concurrent starts
-@@ -479,7 +485,12 @@ void CPVRManager::PublishEvent(PVREvent event)
+   if (IsInitialising())
++  {
++#if defined(TARGET_PS4)
++    /* PVR-04: repeated enable cycles wedged with this early return taken. */
++    PS4MemCanaryLog("pvr-manager-start-skip-initialising");
++#endif
+     return;
++  }
+ 
+   // Note: Stop() must not be called while holding pvr manager's mutex. Stop() calls
+   // StopThread() which can deadlock if the worker thread tries to acquire pvr manager's
+@@ -383,7 +395,13 @@ void CPVRManager::Start()
+   Stop(true);
+ 
+   if (!m_addons->HasCreatedClients())
++  {
++#if defined(TARGET_PS4)
++    /* PVR-04: repeated enable cycles wedged with this early return taken. */
++    PS4MemCanaryLog("pvr-manager-start-skip-no-clients");
++#endif
+     return;
++  }
+ 
+   CLog::Log(LOGINFO, "PVR Manager: Starting");
+   SetState(ManagerState::STATE_STARTING);
+@@ -479,7 +497,12 @@ void CPVRManager::PublishEvent(PVREvent event)
  void CPVRManager::Process()
  {
    m_addons->Continue();
@@ -11393,7 +12386,19 @@ index bb546e5835..1c96a94b5e 100644
  
    if (!IsInitialising())
    {
-@@ -1048,10 +1059,19 @@ void CPVRManager::ConnectionStateChange(const CPVRClient* client,
+@@ -796,6 +819,11 @@ void CPVRManager::UnloadComponents()
+   m_channelGroups->Unload();
+   m_providers->Unload();
+   m_epgContainer->Unload();
++  /* Backport of upstream 04c86fa843 (exception to the RC2 base, see
++   * docs/sessions/2026-12-09-pvr-addon-themes-fixes.md): forget known
++   * clients together with their data, or the next start skips them as
++   * already known and reports Started with no channel groups. */
++  m_knownClients.clear();
+ }
+ 
+ bool CPVRManager::IsKnownClient(int clientID) const
+@@ -1048,10 +1076,19 @@ void CPVRManager::ConnectionStateChange(const CPVRClient* client,
                                          PVR_CONNECTION_STATE state,
                                          const std::string& message) const
  {
@@ -11416,7 +12421,7 @@ index bb546e5835..1c96a94b5e 100644
        },
        CJob::PRIORITY_DEDICATED);
 diff --git a/xbmc/pvr/addons/PVRClient.cpp b/xbmc/pvr/addons/PVRClient.cpp
-index 23c5d3e6b0..be58e7c326 100644
+index 23c5d3e6b0..3e74916d75 100644
 --- a/xbmc/pvr/addons/PVRClient.cpp
 +++ b/xbmc/pvr/addons/PVRClient.cpp
 @@ -482,6 +482,7 @@ void CPVRClient::ResetProperties()
@@ -11427,7 +12432,20 @@ index 23c5d3e6b0..be58e7c326 100644
    m_connectionState = PVR_CONNECTION_STATE_UNKNOWN;
    m_prevConnectionState = PVR_CONNECTION_STATE_UNKNOWN;
    m_ignoreClient = false;
-@@ -569,6 +570,22 @@ void CPVRClient::Destroy()
+@@ -557,10 +558,10 @@ ADDON_STATUS CPVRClient::Create()
+   return status;
+ }
+ 
+-void CPVRClient::Destroy()
++bool CPVRClient::Destroy()
+ {
+   if (!m_bReadyToUse)
+-    return;
++    return true;
+ 
+   m_bReadyToUse = false;
+ 
+@@ -569,14 +570,44 @@ void CPVRClient::Destroy()
    m_bBlockAddonCalls = true;
    m_allAddonCallsFinished.Wait();
  
@@ -11443,14 +12461,49 @@ index 23c5d3e6b0..be58e7c326 100644
 +              "{}: Waiting for the add-on connection attempt before destroying instance {}",
 +              __FUNCTION__, GetID());
 +    if (!m_connectionAttemptFinished.Wait(std::chrono::seconds(60)))
-+      CLog::Log(LOGWARNING, "{}: Timeout waiting for the connection attempt of instance {}",
++    {
++      /* The add-on's connection thread is still running on this instance.
++       * Destroying it (and unloading its module) here would leave that
++       * thread executing freed memory / unmapped code.  Report failure and
++       * let the caller retain the client instead; a bounded, logged leak is
++       * preferable to a crash in the pathological hung-add-on case. */
++      CLog::Log(LOGERROR,
++                "{}: Timeout waiting for the connection attempt of instance {}; "
++                "instance not destroyed",
 +                __FUNCTION__, GetID());
++      return false;
++    }
 +  }
 +
    DestroyInstance();
  
++  // Changes announced by this instance, but not yet processed, can't be delivered anymore.
++  CServiceBroker::GetPVRManager().EpgContainer().DiscardQueuedChanges(GetID());
++
    CLog::LogFC(LOGDEBUG, LOGPVR, "Destroyed PVR add-on instance {}", GetID());
-@@ -624,6 +641,9 @@ void CPVRClient::SetConnectionState(PVR_CONNECTION_STATE state)
+ 
+   if (m_menuhooks)
+     m_menuhooks->Clear();
+ 
+   ResetProperties();
++  return true;
+ }
+ 
+ void CPVRClient::Stop()
+@@ -593,7 +624,11 @@ void CPVRClient::Continue()
+ 
+ void CPVRClient::ReCreate()
+ {
+-  Destroy();
++  if (!Destroy())
++  {
++    CLog::Log(LOGERROR, "{}: Instance {} not destroyed; not recreating it", __FUNCTION__, GetID());
++    return;
++  }
+   Create();
+ }
+ 
+@@ -624,6 +659,9 @@ void CPVRClient::SetConnectionState(PVR_CONNECTION_STATE state)
  
    std::unique_lock lock(m_critSection);
  
@@ -11460,7 +12513,7 @@ index 23c5d3e6b0..be58e7c326 100644
    m_prevConnectionState = m_connectionState;
    m_connectionState = state;
  
-@@ -2540,6 +2560,14 @@ void CPVRClient::cb_connection_state_change(void* kodiInstance,
+@@ -2540,6 +2578,14 @@ void CPVRClient::cb_connection_state_change(void* kodiInstance,
                          CServiceBroker::GetPVRManager().ConnectionStateChange(
                              client, std::string(strConnectionString), newState, msg);
                        });
@@ -11476,10 +12529,26 @@ index 23c5d3e6b0..be58e7c326 100644
  
  void CPVRClient::cb_epg_event_state_change(void* kodiInstance,
 diff --git a/xbmc/pvr/addons/PVRClient.h b/xbmc/pvr/addons/PVRClient.h
-index e6da8ccd7b..2f7cfb1eb9 100644
+index e6da8ccd7b..cb1d2a249d 100644
 --- a/xbmc/pvr/addons/PVRClient.h
 +++ b/xbmc/pvr/addons/PVRClient.h
-@@ -1145,6 +1145,7 @@ private:
+@@ -105,7 +105,14 @@ public:
+   /*!
+    * @brief Destroy the instance of this add-on.
+    */
+-  void Destroy();
++  /*!
++   * @brief Destroy the add-on instance.
++   * @return False if a still-running connection attempt did not settle within
++   *         the bounded wait: the instance was intentionally not destroyed
++   *         (and must be retained by the caller, never unloaded under the
++   *         add-on's own thread). True when fully destroyed (or never ready).
++   */
++  bool Destroy();
+ 
+   /*!
+    * @brief Destroy and recreate this add-on.
+@@ -1145,6 +1152,7 @@ private:
    std::atomic<bool> m_bBlockAddonCalls; /*!< true if no add-on API calls are allowed */
    mutable std::atomic<int> m_iAddonCalls; /*!< number of in-progress addon calls */
    mutable CEvent m_allAddonCallsFinished; /*!< fires after last in-progress addon call finished */
@@ -11488,7 +12557,7 @@ index e6da8ccd7b..2f7cfb1eb9 100644
    PVR_CONNECTION_STATE m_prevConnectionState; /*!< the previous backend connection state */
    bool
 diff --git a/xbmc/pvr/addons/PVRClients.cpp b/xbmc/pvr/addons/PVRClients.cpp
-index 3fab6f1a56..54fbe9c2de 100644
+index 3fab6f1a56..228728b748 100644
 --- a/xbmc/pvr/addons/PVRClients.cpp
 +++ b/xbmc/pvr/addons/PVRClients.cpp
 @@ -26,6 +26,9 @@
@@ -11501,7 +12570,43 @@ index 3fab6f1a56..54fbe9c2de 100644
  
  #include <algorithm>
  #include <functional>
-@@ -121,6 +124,13 @@ CPVRClients::UpdateClientAction CPVRClients::GetUpdateClientAction(
+@@ -39,6 +42,25 @@
+ using namespace ADDON;
+ using namespace PVR;
+ 
++namespace
++{
++/* A client whose connection attempt never settled is not destroyed (see
++ * CPVRClient::Destroy).  Retaining it here keeps its instance and module
++ * mapped while the add-on's own thread may still be running; dropping it
++ * would unload the module under that thread.  This is a deliberate, logged
++ * leak for the pathological hung-add-on case only. */
++void RetainUndestroyedPVRClient(const std::shared_ptr<CPVRClient>& client)
++{
++  static std::vector<std::shared_ptr<CPVRClient>> retainedClients;
++  static std::mutex retainedMutex;
++
++  std::lock_guard lock(retainedMutex);
++  retainedClients.push_back(client);
++  CLog::Log(LOGERROR, "PVR client {} retained without destruction (connection attempt pending)",
++            client->GetID());
++}
++} // namespace
++
+ CPVRClients::CPVRClients()
+ {
+   CServiceBroker::GetAddonMgr().RegisterAddonMgrCallback(AddonType::PVRDLL, this);
+@@ -108,7 +130,8 @@ void CPVRClients::DestroyClients()
+   {
+     CLog::Log(LOGINFO, "Destroying PVR client: addonId={}, instanceId={}, clientId={}",
+               client->ID(), client->InstanceId(), client->GetID());
+-    client->Destroy();
++    if (!client->Destroy())
++      RetainUndestroyedPVRClient(client);
+   }
+   m_clientMap.clear();
+ }
+@@ -121,6 +144,13 @@ CPVRClients::UpdateClientAction CPVRClients::GetUpdateClientAction(
  {
    using enum UpdateClientAction;
  
@@ -11515,7 +12620,7 @@ index 3fab6f1a56..54fbe9c2de 100644
    if (instanceEnabled && (!IsKnownClient(clientId) || !IsCreatedClient(clientId)))
    {
      const bool isKnownClient{IsKnownClient(clientId)};
-@@ -237,7 +247,13 @@ void CPVRClients::UpdateClients(const std::string& changedAddonId /* = "" */)
+@@ -237,7 +267,13 @@ void CPVRClients::UpdateClients(const std::string& changedAddonId /* = "" */)
                                        clientsToCreate.size() + clientsToReCreate.size());
        i++;
  
@@ -11529,7 +12634,7 @@ index 3fab6f1a56..54fbe9c2de 100644
  
        if (status == ADDON_STATUS_PERMANENT_FAILURE)
        {
-@@ -280,6 +296,9 @@ void CPVRClients::UpdateClients(const std::string& changedAddonId /* = "" */)
+@@ -280,6 +316,9 @@ void CPVRClients::UpdateClients(const std::string& changedAddonId /* = "" */)
        }
      }
  
@@ -11539,6 +12644,16 @@ index 3fab6f1a56..54fbe9c2de 100644
      CServiceBroker::GetPVRManager().Start();
    }
  }
+@@ -318,7 +357,8 @@ bool CPVRClients::StopClient(int clientId, bool restart)
+       if (it != m_clientMap.end())
+         m_clientMap.erase(it);
+ 
+-      client->Destroy();
++      if (!client->Destroy())
++        RetainUndestroyedPVRClient(client);
+     }
+     return true;
+   }
 diff --git a/xbmc/pvr/channels/PVRChannelGroup.cpp b/xbmc/pvr/channels/PVRChannelGroup.cpp
 index d523163251..44f98ea769 100644
 --- a/xbmc/pvr/channels/PVRChannelGroup.cpp
@@ -11609,7 +12724,7 @@ index 8da48f941e..60a4023248 100644
    return PersistAll() && bReturn;
  }
 diff --git a/xbmc/pvr/epg/EpgContainer.cpp b/xbmc/pvr/epg/EpgContainer.cpp
-index 075fe1a1ca..f7b5d47656 100644
+index 075fe1a1ca..5a372d16e5 100644
 --- a/xbmc/pvr/epg/EpgContainer.cpp
 +++ b/xbmc/pvr/epg/EpgContainer.cpp
 @@ -27,6 +27,10 @@
@@ -11623,7 +12738,52 @@ index 075fe1a1ca..f7b5d47656 100644
  #include <algorithm>
  #include <memory>
  #include <mutex>
-@@ -243,6 +247,10 @@ void CPVREpgContainer::LoadFromDatabase()
+@@ -176,17 +180,6 @@ void CPVREpgContainer::OnWake()
+ 
+ void CPVREpgContainer::Unload()
+ {
+-  {
+-    std::unique_lock lock(m_updateRequestsLock);
+-    m_updateRequests.clear();
+-  }
+-
+-  {
+-    std::unique_lock lock(m_epgTagChangesLock);
+-    m_epgTagChanges.clear();
+-    m_epgTagChangesIndex.clear();
+-  }
+-
+   std::vector<std::shared_ptr<CPVREpg>> epgs;
+   {
+     std::unique_lock lock(m_critSection);
+@@ -213,6 +206,26 @@ void CPVREpgContainer::Unload()
+   }
+ }
+ 
++void CPVREpgContainer::DiscardQueuedChanges(int clientId)
++{
++  {
++    std::unique_lock lock(m_updateRequestsLock);
++    std::erase_if(m_updateRequests, [clientId](const CEpgUpdateRequest& request)
++                  { return request.GetClientID() == clientId; });
++  }
++
++  std::unique_lock lock(m_epgTagChangesLock);
++  std::erase_if(m_epgTagChangesIndex,
++                [clientId](const auto& entry) { return std::get<0>(entry.first) == clientId; });
++  const size_t discarded =
++      std::erase_if(m_epgTagChanges, [clientId](const CEpgTagStateChange& change)
++                    { return change.GetTag()->ClientID() == clientId; });
++
++  if (discarded > 0)
++    CLog::LogFC(LOGDEBUG, LOGEPG, "Discarded {} queued epg event changes of client {}.", discarded,
++                clientId);
++}
++
+ void CPVREpgContainer::Notify(const PVREvent& event)
+ {
+   if (event == PVREvent::EpgItemUpdate)
+@@ -243,6 +256,10 @@ void CPVREpgContainer::LoadFromDatabase()
    if (m_bLoaded)
      return;
  
@@ -11634,7 +12794,7 @@ index 075fe1a1ca..f7b5d47656 100644
    const std::shared_ptr<CPVREpgDatabase> database = GetEpgDatabase();
    database->Lock();
    m_iNextEpgId = database->GetLastEPGId();
-@@ -253,6 +261,10 @@ void CPVREpgContainer::LoadFromDatabase()
+@@ -253,6 +270,10 @@ void CPVREpgContainer::LoadFromDatabase()
      InsertFromDB(entry);
  
    m_bLoaded = true;
@@ -11645,6 +12805,29 @@ index 075fe1a1ca..f7b5d47656 100644
  }
  
  bool CPVREpgContainer::PersistAll(unsigned int iMaxTimeslice) const
+diff --git a/xbmc/pvr/epg/EpgContainer.h b/xbmc/pvr/epg/EpgContainer.h
+index 074f518a1f..10cbd0ff86 100644
+--- a/xbmc/pvr/epg/EpgContainer.h
++++ b/xbmc/pvr/epg/EpgContainer.h
+@@ -85,10 +85,17 @@ public:
+   void OnWake() override;
+ 
+   /*!
+-   * @brief unload all EPG data.
++   * @brief unload all EPG data. Changes announced by clients, but not yet processed, are kept.
++   * They belong to the client instance that announced them, see DiscardQueuedChanges().
+    */
+   void Unload();
+ 
++  /*!
++   * @brief Discard changes announced by the given client, but not yet processed.
++   * @param clientId The id of the client.
++   */
++  void DiscardQueuedChanges(int clientId);
++
+   /*!
+    * @brief Queue the deletion of the given EPG tables from this container.
+    * @param epgs The tables to delete.
 diff --git a/xbmc/pvr/guilib/guiinfo/PVRGUIInfo.cpp b/xbmc/pvr/guilib/guiinfo/PVRGUIInfo.cpp
 index 7a9c511147..53ed935a38 100644
 --- a/xbmc/pvr/guilib/guiinfo/PVRGUIInfo.cpp

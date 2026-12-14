@@ -11,6 +11,7 @@
 #include "PS4AddonAllocator.h"
 #include "PS4BulkMemory.h"
 #include "PS4HardwareProfile.h"
+#include "PS4Journal.h"
 #include "PS4KState.h"
 #include "PS4MemCanary.h"
 #include "PS4ModuleFile.h"
@@ -18,7 +19,9 @@
 #include "PS4OwnerLimits.h"
 #include "PS4OwnerRegistry.h"
 #include "PS4Perf.h"
+#include "PS4ProcFs.h"
 #include "PS4RamHeap.h"
+#include "PS4SelfSymbols.h"
 #include "PS4RamProbe.h"
 #include "PS4Safety.h"
 #include "PS4Time.h"
@@ -29,6 +32,8 @@
 
 #include <atomic>
 #include <cerrno>
+#include <chrono>
+#include <thread>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -38,7 +43,10 @@
 #include <string>
 
 #include <fcntl.h>
+#include <malloc.h>
+#include <sys/stat.h>
 #include <pthread.h>
+#include <dlfcn.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -128,13 +136,199 @@ std::map<std::string, PS4ModuleEntry> g_modules;
 /* Passed as argp to sceKernelLoadStartModule().  The add-on CRT copies it
  * before .init_array and uses it for operator new/delete, so objects created
  * by the add-on live on Kodi's heap and can be freed by Kodi. */
+std::uint64_t AddonMallocUsableSize(void* ptr)
+{
+  /* Host allocations handed to add-ons usually live in the RAM arena or a
+   * bulk block, whose metadata does not sit where musl expects its chunk
+   * header: ::malloc_usable_size() would return garbage for them (the same
+   * fault __wrap_realloc guards against).  Ask the owning allocator first. */
+  if (ptr == nullptr)
+    return 0;
+  if (ps4_ram_owns(ptr))
+    return static_cast<std::uint64_t>(ps4_ram_usable_size(ptr));
+  if (const size_t bulkSize = ps4_bulk_usable_size(ptr); bulkSize != 0)
+    return static_cast<std::uint64_t>(bulkSize);
+  return static_cast<std::uint64_t>(::malloc_usable_size(ptr));
+}
+
+/* dlopen family for add-ons, backed by the PS4 module host.  Add-ons that
+ * dlopen their own payloads resolve
+ * these through the CRT table; a plain dlopen does not exist for SELF
+ * modules on Orbis.  The error text lives in a fixed buffer: handing out
+ * std::string storage let a second thread's SetDlError reallocate and free
+ * the buffer while the first caller was still reading it.  A fixed buffer
+ * is never freed, so concurrent readers see at worst the previous message
+ * (dlerror strings may be overwritten by the next call, per POSIX). */
+std::mutex g_dlErrorMutex;
+char g_dlErrorBuf[256] = {};
+
+void SetDlError(const std::string& message)
+{
+  std::lock_guard lock(g_dlErrorMutex);
+  std::snprintf(g_dlErrorBuf, sizeof(g_dlErrorBuf), "%s", message.c_str());
+}
+
+extern "C" void* __real_dlsym(void* handle, const char* symbol);
+
+/* RTLD_DEFAULT sentinel: dlopen(NULL) must yield a valid handle for
+ * the main program (POSIX); ctypes' PyDLL(None) relies on it. */
+char g_mainDlHandleAnchor;
+
+void* AddonDlOpen(const char* path, int /*flags*/)
+{
+  if (path == nullptr || path[0] == '\0')
+    return &g_mainDlHandleAnchor;
+  void* handle = nullptr;
+  if (!PS4ModuleLoad(path, &handle))
+  {
+    SetDlError(std::string("dlopen: cannot load ") + path);
+    return nullptr;
+  }
+  return handle;
+}
+
+void* AddonDlSym(void* handle, const char* symbol)
+{
+  if (symbol == nullptr || symbol[0] == '\0')
+  {
+    SetDlError("dlsym: cannot resolve (null)");
+    return nullptr;
+  }
+  if (handle == nullptr || handle == &g_mainDlHandleAnchor)
+  {
+    /* The Orbis kernel loads the main program itself, so musl's dlsym does
+     * not see its .dynsym (ctypes.CDLL(None) resolved nothing).  Search our
+     * own dynamic table first and keep dlsym as the fallback. */
+    void* address = ps4self::Resolve(reinterpret_cast<uintptr_t>(&AddonDlSym), symbol);
+    if (address == nullptr)
+      address = __real_dlsym(RTLD_DEFAULT, symbol);
+    if (address == nullptr)
+      SetDlError(std::string("dlsym: cannot resolve ") + symbol);
+    return address;
+  }
+  void* address = nullptr;
+  if (!PS4ModuleResolve(handle, symbol, &address))
+  {
+    SetDlError(std::string("dlsym: cannot resolve ") + symbol);
+    return nullptr;
+  }
+  return address;
+}
+
+int AddonDlClose(void* handle)
+{
+  if (handle != nullptr && handle != &g_mainDlHandleAnchor)
+    PS4ModuleUnload(handle);
+  return 0;
+}
+
+char* AddonDlError()
+{
+  std::lock_guard lock(g_dlErrorMutex);
+  return g_dlErrorBuf;
+}
+
+extern "C" void* __wrap_dlopen(const char* path, int flags)
+{
+  return AddonDlOpen(path, flags);
+}
+
+extern "C" void* __wrap_dlsym(void* handle, const char* symbol)
+{
+  return AddonDlSym(handle, symbol);
+}
+
+extern "C" int __wrap_dlclose(void* handle)
+{
+  return AddonDlClose(handle);
+}
+
+extern "C" char* __wrap_dlerror(void)
+{
+  return AddonDlError();
+}
+
+/* Add-on allocations go through the ownership-tracked arena instead of the
+ * host libc flex heap.  A flex/mmap musl chunk can sit with its chunk
+ * header in an unmapped guard page (payload exactly at a mapping base):
+ * freeing it through plain musl free() then dereferences [ptr-8] in the
+ * gap and SIGSEGVs — the rc_client_destroy stop crash (GAME-02b).  Arena
+ * blocks are recognized by ps4_ram_owns() on the way out, bulk blocks by
+ * their header check in ps4_heap_free(), so every pointer handed to an
+ * add-on through this table has a matching tracked free.  The libc
+ * fallbacks only fire when the arena cannot satisfy the request. */
+void* AddonMalloc(std::size_t size)
+{
+  if (void* pointer =
+          ps4_ram_alloc_ex(size != 0 ? size : 1, "addon-malloc", PS4_RAM_DEFAULT,
+                           PS4_RAM_DOMAIN_P2))
+    return pointer;
+  return std::malloc(size);
+}
+
+void AddonFree(void* pointer)
+{
+  ps4_heap_free(pointer);
+}
+
+void* AddonCalloc(std::size_t count, std::size_t size)
+{
+  if (size != 0 && count > SIZE_MAX / size)
+  {
+    errno = ENOMEM;
+    return nullptr;
+  }
+  const std::size_t total = count * size;
+  if (void* pointer = ps4_ram_alloc_ex(total != 0 ? total : 1, "addon-calloc",
+                                       PS4_RAM_DEFAULT, PS4_RAM_DOMAIN_P2))
+  {
+    std::memset(pointer, 0, total);
+    return pointer;
+  }
+  return std::calloc(count, size);
+}
+
+void* AddonRealloc(void* pointer, std::size_t size)
+{
+  if (pointer == nullptr)
+    return AddonMalloc(size);
+  if (size == 0)
+  {
+    AddonFree(pointer);
+    return nullptr;
+  }
+  if (ps4_bulk_usable_size(pointer) != 0)
+    return ps4_bulk_realloc(pointer, size, "addon-realloc");
+  return ps4_heap_realloc(pointer, size, "addon-realloc");
+}
+
+int AddonPosixMemalign(void** memptr, std::size_t alignment, std::size_t size)
+{
+  if (memptr == nullptr)
+    return EINVAL;
+  *memptr = nullptr;
+  if (void* pointer = ps4_ram_alloc_aligned(size != 0 ? size : 1, alignment,
+                                            "addon-memalign", PS4_RAM_DEFAULT,
+                                            PS4_RAM_DOMAIN_P2))
+  {
+    *memptr = pointer;
+    return 0;
+  }
+  return ::posix_memalign(memptr, alignment, size);
+}
+
 PS4Addon::Allocator g_addonAllocator{PS4Addon::ALLOCATOR_VERSION,
                                      sizeof(PS4Addon::Allocator),
-                                     std::malloc,
-                                     std::free,
-                                     std::calloc,
-                                     std::realloc,
-                                     ::posix_memalign};
+                                     AddonMalloc,
+                                     AddonFree,
+                                     AddonCalloc,
+                                     AddonRealloc,
+                                     AddonPosixMemalign,
+                                     AddonMallocUsableSize,
+                                     AddonDlOpen,
+                                     AddonDlSym,
+                                     AddonDlClose,
+                                     AddonDlError};
 
 using ModuleFileInfo = PS4ModuleFileInfo;
 
@@ -157,6 +351,8 @@ const char* ModuleErrorName(uint32_t rc)
       return "ENOEXEC";
     case 0x8002000c:
       return "ENOMEM";
+    case 0x8002000d:
+      return "EACCES";
     default:
       return "UNKNOWN";
   }
@@ -315,6 +511,10 @@ void PS4RuntimeStart()
   }
 
   g_shuttingDown.store(false, std::memory_order_relaxed);
+  /* The journal is the runtime's own event record; it stays bounded and
+   * allocates nothing, so starting it before the rest is safe. */
+  ps4journal::Init();
+  const auto bootStart = std::chrono::steady_clock::now();
   InstallOwnerHooks();
 #if PS4_DIAG
   PS4PerfInit();
@@ -334,6 +534,10 @@ void PS4RuntimeStart()
   PS4RuntimeBootTrace("probe-ok");
   KODI::PLATFORM::PS4::StartKernelStateWatcher();
   PS4RuntimeBootTrace("kstate-ok");
+#if defined(__ORBIS__)
+  ps4procfs::Init();
+  PS4RuntimeBootTrace("procfs-ok");
+#endif
 
 #if PS4_DIAG
   const uint32_t tscMHz = PS4PerfTscMHz();
@@ -343,9 +547,115 @@ void PS4RuntimeStart()
   CLog::Log(LOGINFO, "PS4RUNTIME start tsc_mhz={} flex_kb={} direct_kb={}", tscMHz,
             KODI::MEMORY::GetAvailableFlexibleMemorySize() / 1024,
             KODI::MEMORY::GetAvailableDirectMemorySize() / 1024);
+  ps4journal::Event("runtime", 6, "evt=start tsc_mhz=%u flex_kb=%llu direct_kb=%llu",
+                    tscMHz,
+                    static_cast<unsigned long long>(
+                        KODI::MEMORY::GetAvailableFlexibleMemorySize() / 1024),
+                    static_cast<unsigned long long>(
+                        KODI::MEMORY::GetAvailableDirectMemorySize() / 1024));
   CLog::Log(LOGINFO, "PS4RUNTIME sysconf page={} phys_pages={} avail_pages={} cores={}",
             sysconf(_SC_PAGESIZE), sysconf(_SC_PHYS_PAGES), sysconf(_SC_AVPHYS_PAGES),
             sysconf(_SC_NPROCESSORS_ONLN));
+#if PS4_DIAG
+  /* Diagnostics only (sysctl conversation + pthread canaries): they
+   * solely log, so run them off the critical path on a detached thread.
+   * Release builds skip them entirely. */
+  std::thread([]() {
+  /* Prove the FreeBSD sysctl conversation once per boot: OpenOrbis' header
+   * stub fails silently, so these values must come from the kernel itself
+   * (name resolved through CTL_SYSCTL_NAME2OID, read via syscall 202). */
+  {
+    char model[64] = {};
+    size_t modelLen = sizeof(model);
+    const int modelRc = PS4SysctlByName("hw.model", model, &modelLen, nullptr, 0);
+    int ncpu = 0;
+    size_t ncpuLen = sizeof(ncpu);
+    const int ncpuRc = PS4SysctlByName("hw.ncpu", &ncpu, &ncpuLen, nullptr, 0);
+    long pagesize = 0;
+    size_t pageLen = sizeof(pagesize);
+    const int pageRc = PS4SysctlByName("hw.pagesize", &pagesize, &pageLen, nullptr, 0);
+    CLog::Log(LOGINFO,
+              "PS4RUNTIME sysctl hw.model='{}' rc={} hw.ncpu={} rc={} hw.pagesize={} rc={} errno={}",
+              modelRc == 0 ? model : "", modelRc, ncpuRc == 0 ? ncpu : -1, ncpuRc,
+              pageRc == 0 ? pagesize : -1L, pageRc, errno);
+    /* Per-CPU tick counters + frequency, when the kernel exposes them: the
+     * raw material for measuring real CPU headroom instead of estimating. */
+    long cpTimes[64] = {};
+    size_t cpLen = sizeof(cpTimes);
+    const int cpRc = PS4SysctlByName("kern.cp_times", cpTimes, &cpLen, nullptr, 0);
+    int freq = 0;
+    size_t freqLen = sizeof(freq);
+    const int freqRc = PS4SysctlByName("dev.cpu.0.freq", &freq, &freqLen, nullptr, 0);
+    unsigned long long cpTotal = 0;
+    if (cpRc == 0)
+      for (size_t i = 0; i < cpLen / sizeof(long); ++i)
+        cpTotal += static_cast<unsigned long long>(cpTimes[i]);
+    CLog::Log(LOGINFO, "PS4RUNTIME sysctl kern.cp_times rc={} ticks={} dev.cpu.0.freq={} rc={}",
+              cpRc, cpTotal, freqRc == 0 ? freq : -1, freqRc);
+    /* Canary probe: the imported system pthread_mutex/cond implementations
+     * may expect larger objects than the musl-sized types the headers
+     * declare (the same class of mismatch as pthread_once).  Measure how
+     * many bytes past each object init/lock/destroy actually write. */
+    {
+      struct CanaryMutex
+      {
+        unsigned char pre[32];
+        pthread_mutex_t mutex;
+        unsigned char post[128];
+      };
+      auto* probe = new CanaryMutex{};
+      std::memset(probe, 0xAA, sizeof(*probe));
+      const int initRc = pthread_mutex_init(&probe->mutex, nullptr);
+      const int lockRc = pthread_mutex_lock(&probe->mutex);
+      const int unlockRc = pthread_mutex_unlock(&probe->mutex);
+      const int destroyRc = pthread_mutex_destroy(&probe->mutex);
+      size_t overflow = sizeof(probe->post);
+      for (size_t i = 0; i < sizeof(probe->post); ++i)
+      {
+        if (probe->post[i] != 0xAA)
+        {
+          overflow = i;
+          break;
+        }
+      }
+      CLog::Log(LOGINFO,
+                "PS4RUNTIME pthread mutex sizeof={} cond_sizeof={} init={} lock={} unlock={} "
+                "destroy={} overflow_at={}",
+                sizeof(pthread_mutex_t), sizeof(pthread_cond_t), initRc, lockRc, unlockRc,
+                destroyRc, overflow == sizeof(probe->post) ? -1 : static_cast<int>(overflow));
+      delete probe;
+
+      struct CanaryCond
+      {
+        unsigned char pre[32];
+        pthread_cond_t cond;
+        unsigned char post[128];
+      };
+      auto* cprobe = new CanaryCond{};
+      std::memset(cprobe, 0xAA, sizeof(*cprobe));
+      const int condInitRc = pthread_cond_init(&cprobe->cond, nullptr);
+      const int condDestroyRc = pthread_cond_destroy(&cprobe->cond);
+      size_t condOverflow = sizeof(cprobe->post);
+      for (size_t i = 0; i < sizeof(cprobe->post); ++i)
+      {
+        if (cprobe->post[i] != 0xAA)
+        {
+          condOverflow = i;
+          break;
+        }
+      }
+      CLog::Log(LOGINFO, "PS4RUNTIME pthread cond init={} destroy={} overflow_at={}", condInitRc,
+                condDestroyRc,
+                condOverflow == sizeof(cprobe->post) ? -1 : static_cast<int>(condOverflow));
+      delete cprobe;
+    }
+  }
+  }).detach();
+#endif
+  CLog::Log(LOGINFO, "PS4RUNTIME stages total_us={}",
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - bootStart)
+                .count());
   PS4RuntimeBootTrace("runtime-ok");
 }
 
@@ -364,6 +674,8 @@ void PS4RuntimeShutdown()
   PS4PerfShutdown();
 #endif
   CLog::Log(LOGINFO, "PS4RUNTIME stop");
+  ps4journal::Event("runtime", 6, "evt=stop");
+  ps4journal::Shutdown();
 }
 
 bool PS4RuntimeShuttingDown()
@@ -390,10 +702,21 @@ bool PS4ModuleLoad(const char* path, void** handle)
     *handle = reinterpret_cast<void*>(static_cast<uintptr_t>(existing->second.handle));
     CLog::Log(LOGDEBUG, "PS4MODULE reuse path={} refs={}", existing->second.path,
               existing->second.refs);
+    ps4journal::Event("module", 7, "evt=reuse path=%s refs=%d", existing->second.path.c_str(),
+                      existing->second.refs);
     return true;
   }
 
 #if defined(__ORBIS__)
+  /* Zip-installed add-ons land with 0644 permissions, and the kernel
+   * module loader refuses them with EACCES (0x8002000d) in that state -
+   * the manually uploaded PVR add-on only ever loaded because it arrived
+   * with 0777.  Ensure an execute bit before loading.  Ask the kernel with
+   * access(X_OK) instead of reading st_mode: the PS4 kernel's stat layout
+   * does not match the SDK struct stat (see the st_size workaround in
+   * PosixFile), so st_mode cannot be trusted here. */
+  if (::access(path, X_OK) != 0)
+    (void)::chmod(path, 0755);
   const uint32_t raw = sceKernelLoadStartModule(path, sizeof(g_addonAllocator), &g_addonAllocator,
                                                 0, nullptr, nullptr);
   if (static_cast<int32_t>(raw) < 0)
@@ -404,6 +727,8 @@ bool PS4ModuleLoad(const char* path, void** handle)
               "elf={} type=0x{:04x} machine=0x{:04x} phnum={} tls={} format={} elf_off=0x{:x}",
               path, raw, ModuleErrorName(raw), file.size, file.magic, file.elf, file.type,
               file.machine, file.phnum, file.tls, ModuleFileFormat(file), file.elfOffset);
+    ps4journal::Event("module", 3, "evt=load-fail path=%s rc=0x%08x size=%zu", path, raw,
+                      file.size);
     return false;
   }
 
@@ -420,6 +745,8 @@ bool PS4ModuleLoad(const char* path, void** handle)
             "phnum={} tls={} format={} elf_off=0x{:x} alloc=bridge",
             path, static_cast<int32_t>(raw), file.size, file.type, file.machine, file.phnum,
             file.tls, ModuleFileFormat(file), file.elfOffset);
+  ps4journal::Event("module", 6, "evt=load path=%s handle=%d size=%zu tls=%d", path,
+                    static_cast<int32_t>(raw), file.size, file.tls ? 1 : 0);
   return true;
 #else
   CLog::Log(LOGERROR, "PS4MODULE load unsupported path={}", path);
@@ -474,6 +801,8 @@ void PS4ModuleUnload(void* handle)
     {
       item->second.refs--;
       CLog::Log(LOGDEBUG, "PS4MODULE release path={} refs={}", item->second.path, item->second.refs);
+      ps4journal::Event("module", 7, "evt=release path=%s refs=%d", item->second.path.c_str(),
+                        item->second.refs);
       return;
     }
 #if defined(__ORBIS__)
@@ -486,9 +815,12 @@ void PS4ModuleUnload(void* handle)
        * one is still alive.  A later unload can retry. */
       CLog::Log(LOGERROR, "PS4MODULE unload failed path={} rc=0x{:08x}", item->second.path,
                 static_cast<uint32_t>(rc));
+      ps4journal::Event("module", 3, "evt=unload-fail path=%s rc=0x%08x",
+                        item->second.path.c_str(), static_cast<uint32_t>(rc));
       return;
     }
     CLog::Log(LOGINFO, "PS4MODULE unloaded path={}", item->second.path);
+    ps4journal::Event("module", 6, "evt=unload path=%s", item->second.path.c_str());
 #endif
     g_modules.erase(item);
     return;
@@ -639,6 +971,14 @@ void PS4RuntimeAddonEvent(const char* addonId, const char* event)
             static_cast<unsigned long long>(snapshot.denied));
   CLog::Log(LOGINFO, "PS4RUNTIME addon={} event={} flex_mb={} direct_mb={}", id, event,
             flex / kMegabyte, direct / kMegabyte);
+  ps4journal::Event(id, snapshot.denied != 0 ? 4 : 6,
+                    "evt=%s active=%d instances=%d creates=%d destroys=%d bytes=%llu "
+                    "peak_bytes=%llu denied=%llu flex_kb=%llu",
+                    event, snapshot.active ? 1 : 0, snapshot.instances, snapshot.creates,
+                    snapshot.destroys, static_cast<unsigned long long>(snapshot.bytes),
+                    static_cast<unsigned long long>(snapshot.peakBytes),
+                    static_cast<unsigned long long>(snapshot.denied),
+                    static_cast<unsigned long long>(flex / 1024));
 
   if (transition.duplicateCreate)
     CLog::Log(LOGERROR, "PS4OWNER duplicate create id={} active={}", id, activeCount);
@@ -672,6 +1012,8 @@ void PS4RuntimeOwnerDump(const char* reason)
 
   CLog::Log(LOGINFO, "PS4OWNER dump reason={} owners={} active={}",
             reason != nullptr ? reason : "?", count, active);
+  ps4journal::Event("runtime", 6, "evt=owner-dump reason=%s owners=%zu active=%u",
+                    reason != nullptr ? reason : "?", count, active);
   for (size_t i = 0; i < count; ++i)
   {
     const ps4owner::OwnerState& owner = owners[i];

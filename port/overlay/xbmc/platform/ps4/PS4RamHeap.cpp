@@ -8,6 +8,7 @@
 
 #include "PS4RamHeap.h"
 
+#include "PS4BulkMemory.h"
 #include "PS4DiagLog.h"
 #include "PS4OwnerHooks.h"
 
@@ -507,9 +508,15 @@ RouteSample g_directSample;
 
 uint64_t SampleRoute(RouteSample& sample, uint64_t (*read)(), int64_t ttlUs)
 {
+#if defined(__ORBIS__)
+  /* Kernel process clock (microseconds, wall time): Orbis CLOCK_MONOTONIC
+   * advances 6-15x slower than wall time, which stretched these TTLs. */
+  const int64_t now = static_cast<int64_t>(sceKernelGetProcessTime());
+#else
   const int64_t now = std::chrono::duration_cast<std::chrono::microseconds>(
                           std::chrono::steady_clock::now().time_since_epoch())
                           .count();
+#endif
   const int64_t stamp = sample.stampUs.load(std::memory_order_acquire);
   if (stamp >= 0 && now >= stamp && now - stamp < ttlUs)
     return sample.bytes.load(std::memory_order_relaxed);
@@ -721,6 +728,14 @@ bool MapSegment(size_t mapSize, size_t alignment, void** base, off_t* phys)
   *phys = 0;
   int rc = sceKernelAllocateDirectMemory(0, static_cast<off_t>(sceKernelGetDirectMemorySize()),
                                          mapSize, alignment, ORBIS_KERNEL_WB_ONION, phys);
+  if (rc != 0 && alignment > 64 * 1024)
+  {
+    /* A 2 MB-aligned physical block is a nice-to-have for mapping, not a
+     * requirement: retry at the allocator's 64 KiB granularity before
+     * giving up, so physical fragmentation cannot veto a segment. */
+    rc = sceKernelAllocateDirectMemory(0, static_cast<off_t>(sceKernelGetDirectMemorySize()),
+                                       mapSize, 64 * 1024, ORBIS_KERNEL_WB_ONION, phys);
+  }
   if (rc != 0)
     return false;
 
@@ -1049,11 +1064,12 @@ Segment* AcquireSegmentLocked(size_t needed, bool dedicated, const char* tag)
   size_t mapSize = SegmentBytes();
   if (dedicated)
   {
+    /* Physical direct memory is granted at 64 KiB granularity; rounding a
+     * dedicated block to 2 MiB and then to a power of two mapped up to
+     * ~2x the requested bytes (e.g. a 6 MiB texture buffer held 8 MiB).
+     * Round only to the allocator granularity instead. */
     const size_t raw = kSegmentHeader + needed + kBlockHeader;
-    const size_t rounded = AlignUp(raw, kSegmentAlign);
-    if (rounded == 0)
-      return nullptr;
-    mapSize = NextPow2(rounded);
+    mapSize = AlignUp(raw, 64 * 1024);
     if (mapSize == 0)
       return nullptr;
   }
@@ -1331,19 +1347,27 @@ extern "C" int ps4_ram_choose_domain(size_t bytes, int hint)
 {
   if (hint >= 0 && hint < PS4_RAM_DOMAIN_COUNT)
     return hint;
-  /* Small allocations stay in libc: the arena's 64-byte header plus the
-   * canary would add more overhead than the allocation itself, and this
-   * early return keeps the kernel availability query off the common path. */
-  if (bytes < kHintMinBytes)
-    return -1;
   if (!ps4_heap_enabled())
     return -1;
 
+  /* Flex pressure outranks the small-size shortcut: at/below the critical
+   * floor even a 96-byte allocation must leave the flexible pool, because
+   * libc malloc there returns null and operator new turns that into an
+   * uncaught bad_alloc (2026-12-10 repository-update crash, flex=16 MB with
+   * 4.2 GB still free in the direct arena).  The availability sample is
+   * cached (50 ms), so this stays off the kernel on the hot path. */
   const uint64_t flex = ps4_ram_available_flexible();
   const uint64_t critical = static_cast<uint64_t>(Policy().criticalMb) * 1024ULL * 1024ULL;
-  const uint64_t floorBytes = static_cast<uint64_t>(Policy().floorMb) * 1024ULL * 1024ULL;
   if (flex <= critical)
     return PS4_RAM_DOMAIN_P2;
+
+  /* Small allocations stay in libc while flex is healthy: the arena's
+   * 64-byte header plus the canary would add more overhead than the
+   * allocation itself. */
+  if (bytes < kHintMinBytes)
+    return -1;
+
+  const uint64_t floorBytes = static_cast<uint64_t>(Policy().floorMb) * 1024ULL * 1024ULL;
   if (bytes >= HeapThresholdBytes())
     return PS4_RAM_DOMAIN_P2;
   if (flex <= floorBytes + bytes)
@@ -1639,10 +1663,24 @@ extern "C" void* ps4_heap_alloc(size_t bytes, const char* tag)
 {
   if (bytes == 0)
     bytes = 1;
-  /* Common path: small objects belong in libc; skip the domain decision
-   * entirely instead of walking the policy for every operator new. */
+  /* Common path: small objects belong in libc while flex is healthy.  The
+   * domain decision reads only the cached 50 ms flex sample; when flex is
+   * at/below critical the arena takes the allocation instead.  If libc
+   * malloc still fails (sample raced a burst), the arena is the rescue
+   * before the caller sees null and operator new throws. */
   if (bytes < kHintMinBytes)
-    return std::malloc(bytes);
+  {
+    if (ps4_ram_choose_domain(bytes, -1) >= 0)
+    {
+      if (void* pointer =
+              ps4_ram_alloc_ex(bytes, tag, PS4_RAM_DEFAULT, PS4_RAM_DOMAIN_P2))
+        return pointer;
+    }
+    void* pointer = std::malloc(bytes);
+    if (pointer == nullptr)
+      pointer = ps4_ram_alloc_ex(bytes, tag, PS4_RAM_DEFAULT, PS4_RAM_DOMAIN_P2);
+    return pointer;
+  }
 
   const int domain = ps4_ram_choose_domain(bytes, ps4_ram_alloc_domain(bytes));
   if (domain >= 0)
@@ -1664,10 +1702,18 @@ extern "C" void* ps4_heap_alloc_aligned(size_t bytes, size_t alignment, const ch
     bytes = 1;
   if (bytes < kHintMinBytes)
   {
+    /* Same flex-pressure rule as ps4_heap_alloc: divert to the arena at the
+     * critical floor, and rescue a failed posix_memalign there too. */
+    if (ps4_ram_choose_domain(bytes, -1) >= 0)
+    {
+      if (void* pointer = ps4_ram_alloc_aligned(bytes, alignment, tag, PS4_RAM_DEFAULT,
+                                                 PS4_RAM_DOMAIN_P2))
+        return pointer;
+    }
     void* pointer = nullptr;
     if (posix_memalign(&pointer, alignment < sizeof(void*) ? sizeof(void*) : alignment, bytes) !=
         0)
-      return nullptr;
+      return ps4_ram_alloc_aligned(bytes, alignment, tag, PS4_RAM_DEFAULT, PS4_RAM_DOMAIN_P2);
     return pointer;
   }
 
@@ -1710,6 +1756,10 @@ extern "C" void ps4_heap_free(void* pointer)
     return;
   if (ps4_ram_owns(pointer))
     ps4_ram_free(pointer);
+#if defined(__ORBIS__)
+  else if (ps4_bulk_usable_size(pointer) != 0)
+    ps4_bulk_free(pointer);
+#endif
   else
     std::free(pointer);
 }

@@ -16,10 +16,13 @@ along with this program; see the file COPYING. If not, see
 
 #include <stdint.h>
 #include <stdio.h>
+#include <errno.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+
+#include "_common.h"
 
 
 /**
@@ -121,12 +124,16 @@ abspath(const char *relpath) {
   char buf[PATH_MAX];
   
   if(relpath[0] == '/') {
-    strncpy(buf, relpath, sizeof(buf));
+    strncpy(buf, relpath, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = '\0';
   } else {
     snprintf(buf, sizeof(buf), "%s/%s", get_workdir(), relpath);
   }
   
   char *ap = malloc(PATH_MAX);
+  if(!ap) {
+    return NULL;
+  }
   return normpath(buf, ap, PATH_MAX);
 }
 
@@ -167,4 +174,86 @@ hexdump(void *data, size_t size) {
     printf("\n");
   }
 }
+
+#if defined(__ORBIS__)
+/* Issue __sysctl (202) directly: OpenOrbis' sysctl()/sysctlbyname() are
+ * stubs returning -1 without touching errno, which made ps/sysctl in this
+ * shell silently print nothing.  FreeBSD fast syscalls restore none of
+ * r8-r11/rcx, so all six argument registers are pinned explicitly.
+ * Same pattern as PS4KState's RawSysctl in the Kodi runtime. */
+static long
+shell_raw_sysctl(const int *mib, unsigned int len, void *oldp, size_t *oldlenp,
+                 const void *newp, size_t newlen)
+{
+  register long r10 __asm__("r10") = (long)oldlenp;
+  register long r8 __asm__("r8") = (long)newp;
+  register long r9 __asm__("r9") = (long)newlen;
+  long rax = 202;
+  long rdx = (long)oldp;
+  long rdi = (long)mib;
+  long rsi = len;
+  unsigned char failed = 0;
+  __asm__ volatile("syscall\n\tsetc %1"
+                   : "+a"(rax), "=qm"(failed), "+d"(rdx), "+r"(r10), "+r"(r8),
+                     "+r"(r9), "+D"(rdi), "+S"(rsi)
+                   :
+                   : "rcx", "r11", "memory", "cc");
+  return failed ? -rax : 0;
+}
+
+int
+shell_sysctl(const int *mib, unsigned int len, void *oldp, size_t *oldlenp,
+             const void *newp, size_t newlen)
+{
+  long result = shell_raw_sysctl(mib, len, oldp, oldlenp, newp, newlen);
+  if (result != 0)
+  {
+    errno = (int)-result;
+    return -1;
+  }
+  return 0;
+}
+
+int
+shell_sysctlbyname(const char *name, void *oldp, size_t *oldlenp,
+                   const void *newp, size_t newlen)
+{
+  int path[32];
+  const int name2oid[] = {0, 3}; /* CTL_SYSCTL, CTL_SYSCTL_NAME2OID */
+  size_t pathlen = sizeof(path);
+
+  if (name == NULL)
+  {
+    errno = EFAULT;
+    return -1;
+  }
+  if (shell_sysctl(name2oid, 2, path, &pathlen, name, strlen(name) + 1) != 0)
+    return -1;
+  unsigned int count = (unsigned int)(pathlen / sizeof(int));
+  if (count == 0 || count > 32)
+  {
+    errno = EINVAL;
+    return -1;
+  }
+  return shell_sysctl(path, count, oldp, oldlenp, newp, newlen);
+}
+#else
+int
+shell_sysctl(const int *mib, unsigned int len, void *oldp, size_t *oldlenp,
+             const void *newp, size_t newlen)
+{
+  (void)mib; (void)len; (void)oldp; (void)oldlenp; (void)newp; (void)newlen;
+  errno = ENOSYS;
+  return -1;
+}
+
+int
+shell_sysctlbyname(const char *name, void *oldp, size_t *oldlenp,
+                   const void *newp, size_t newlen)
+{
+  (void)name; (void)oldp; (void)oldlenp; (void)newp; (void)newlen;
+  errno = ENOSYS;
+  return -1;
+}
+#endif
 

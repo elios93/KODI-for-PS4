@@ -8,8 +8,10 @@
 
 #include "PS4AllocTrace.h"
 
+#include "PS4BulkMemory.h"
 #include "PS4RamHeap.h"
 #include "utils/MemUtils.h"
+#include "utils/log.h"
 
 #if defined(__ORBIS__)
 #include <orbis/libkernel.h>
@@ -666,7 +668,15 @@ extern "C" void* __wrap_malloc(std::size_t size)
     if (void* pointer = ps4_ram_alloc_ex(request, "malloc", PS4_RAM_DEFAULT, domain))
       return pointer;
   }
-  return __real_malloc(size);
+  void* pointer = __real_malloc(size);
+  if (pointer == nullptr)
+  {
+    /* Flex exhausted (the domain sample raced a burst): the direct arena
+     * still has gigabytes free, so rescue here instead of handing null to
+     * C callers that treat it as fatal. */
+    pointer = ps4_ram_alloc_ex(request, "malloc-rescue", PS4_RAM_DEFAULT, PS4_RAM_DOMAIN_P2);
+  }
+  return pointer;
 }
 
 extern "C" void __wrap_free(void* pointer)
@@ -677,6 +687,35 @@ extern "C" void __wrap_free(void* pointer)
     ps4_ram_free(pointer);
     return;
   }
+  if (pointer && ps4_bulk_usable_size(pointer) != 0)
+  {
+    ps4_bulk_free(pointer);
+    return;
+  }
+#if defined(__ORBIS__)
+  /* Defense in depth for GAME-02b: a musl chunk whose header page was never
+   * mapped (payload exactly at a mapping base, e.g. first flex chunk at
+   * 0x200000000) faults inside plain free() at mov -8(%rdi).  Only the first
+   * 64 KB of the flex window can host such a chunk, so validate [ptr-8]
+   * there and leak the block instead of crashing the process. */
+  if (pointer != nullptr)
+  {
+    const auto address = reinterpret_cast<uintptr_t>(pointer);
+    if (address >= 0x200000000ULL && address < 0x200010000ULL)
+    {
+      OrbisKernelVirtualQueryInfo info{};
+      if (sceKernelVirtualQuery(reinterpret_cast<void*>(address - 8), 0, &info,
+                                sizeof(info)) != 0)
+      {
+        CLog::Log(LOGERROR,
+                  "PS4MEM __wrap_free: header page unmapped ptr=%p; "
+                  "leaking instead of faulting in musl free",
+                  pointer);
+        return;
+      }
+    }
+  }
+#endif
   __real_free(pointer);
 }
 
@@ -695,7 +734,15 @@ extern "C" void* __wrap_calloc(std::size_t count, std::size_t size)
       return pointer;
     }
   }
-  return __real_calloc(count, size);
+  void* pointer = __real_calloc(count, size);
+  if (pointer == nullptr)
+  {
+    pointer = ps4_ram_alloc_ex(total ? total : 1, "calloc-rescue", PS4_RAM_DEFAULT,
+                               PS4_RAM_DOMAIN_P2);
+    if (pointer != nullptr)
+      std::memset(pointer, 0, total);
+  }
+  return pointer;
 }
 
 extern "C" void* __wrap_realloc(void* pointer, std::size_t size)
@@ -705,6 +752,12 @@ extern "C" void* __wrap_realloc(void* pointer, std::size_t size)
 
   if (ps4_ram_owns(pointer))
     return ps4_ram_realloc(pointer, size, "realloc");
+
+  /* Bulk allocations carry their header 128 bytes before the payload, so
+   * musl malloc_usable_size(pointer) reads garbage there.  Route those
+   * through the bulk realloc, which knows the real requested size. */
+  if (ps4_bulk_usable_size(pointer) != 0)
+    return ps4_bulk_realloc(pointer, size, "realloc");
 
   const int domain = ps4_ram_choose_domain(size, ps4_ram_alloc_domain(size));
   if (domain >= 0)
