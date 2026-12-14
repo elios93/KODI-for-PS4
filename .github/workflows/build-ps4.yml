@@ -55,26 +55,10 @@ jobs:
 
       - name: Apply PS4 patches
         run: |
-          # Include the CI fix in the series that apply, check and packaging use.
+          # Keep the UUID fix in the same series for apply, check and packaging.
           PORT_DIR="$(mktemp -d "$RUNNER_TEMP/kodi-port.XXXXXX")"
           export PORT_DIR
           cp -a port/. "$PORT_DIR/"
-
-          fix=ci-ffmpeg-020-work-in-progress.patch
-          cat > "$PORT_DIR/patches/$fix" <<'PATCH'
-          diff --git a/cmake/modules/FindFFMPEG.cmake b/cmake/modules/FindFFMPEG.cmake
-          --- a/cmake/modules/FindFFMPEG.cmake
-          +++ b/cmake/modules/FindFFMPEG.cmake
-          @@ -233,5 +233,8 @@ macro(buildFFMPEG)
-                                 <SOURCE_DIR>
-                                 COMMAND ${CMAKE_COMMAND} -E copy
-                                 ${CMAKE_SOURCE_DIR}/tools/depends/target/ffmpeg/019-ffmpeg-all-ps4-native-http.patch
-                                 <SOURCE_DIR>
-          +                      COMMAND ${CMAKE_COMMAND} -E copy
-          +                      ${CMAKE_SOURCE_DIR}/tools/depends/target/ffmpeg/020-ffmpeg-all-ps4-http-pool.patch
-          +                      <SOURCE_DIR>
-               )
-          PATCH
 
           uuid_fix=ci-ps4-uuid-work-in-progress.patch
           python3 - "$PORT_DIR/patches/$uuid_fix" <<'PY'
@@ -136,7 +120,7 @@ jobs:
           )
           Path(sys.argv[1]).write_text("".join(patch))
           PY
-          printf '%s\n' "$fix" "$uuid_fix" >> "$PORT_DIR/series"
+          printf '%s\n' "$uuid_fix" >> "$PORT_DIR/series"
 
           ./scripts/kodi-port.sh apply
           ./scripts/kodi-port.sh check
@@ -154,9 +138,7 @@ jobs:
             ~/kodi-deps-ps4
             ~/kodi-build-deps
             /tmp/kodi-ps4/swig-install
-          key: kodi-ps4-deps-v2-${{ runner.os }}-${{ hashFiles('scripts/setup-m1-deps.sh', 'scripts/build-python-ps4.sh', 'cmake/ps4sdk-direct.cmake', '.github/workflows/build-ps4.yml') }}
-          restore-keys: |
-            kodi-ps4-deps-v2-${{ runner.os }}-
+          key: kodi-ps4-deps-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('VERSION', 'scripts/setup-m1-deps.sh', 'scripts/build-python-ps4.sh', 'tools/python-ps4/**', 'cmake/ps4sdk-direct.cmake', '.github/workflows/build-ps4.yml') }}
 
 
       - name: Install OpenOrbis SDK
@@ -449,6 +431,8 @@ jobs:
           SLIM_PKG: '1'
           SKIP_PVR_BUILD: '1'
         run: |
+          # The port's release audit creates its report in this directory.
+          mkdir -p /tmp/opencode
           version="$(< VERSION)"
           VERSION="$version" BUILD_DIR="$PWD/build/kodi-ps4" \
             ./scripts/package-port.sh "$version" 2>&1 | tee kodi-build.log
